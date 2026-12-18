@@ -221,7 +221,7 @@
         <main class="flex-grow max-w-7xl w-full mx-auto px-3 sm:px-4 lg:px-8 pt-4 sm:pt-6">
 
             <!-- VIEW 1: LOGIN PRODUKSI (TANPA TOMBOL SIMULASI / 1-KLIK) -->
-            <div id="view-login" style="display: block;" class="max-w-md mx-auto my-4 sm:my-8">
+            <div id="view-login" style="display: block;" class="w-full max-w-md mx-auto my-4 sm:my-8">
                 <div class="glass-panel rounded-2xl sm:rounded-3xl p-6 sm:p-8 shadow-xl border border-blue-200 relative overflow-hidden">
                     <div class="h-1.5 w-full bg-gradient-to-r from-[#005aab] via-[#7cc7f2] to-[#ea580c] absolute top-0 left-0"></div>
 
@@ -966,6 +966,26 @@
                             </button>
                         </div>
 
+                        <!-- PERINGATAN ADMIN JIKA TABEL MONITORING OPSIONAL BELUM DIBUAT DI SUPABASE -->
+                        <div id="monitoring-sql-warning" class="hidden p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="flex items-start space-x-2.5 min-w-0">
+                                <i class="fa-solid fa-database text-amber-600 text-base mt-0.5 shrink-0"></i>
+                                <div class="leading-relaxed min-w-0">
+                                    <strong class="block font-extrabold text-amber-900">Tabel Monitoring Belum Dibuat di Supabase (Menggunakan Data Lokal Sementara)</strong>
+                                    <span id="monitoring-sql-warning-text" class="break-words">-</span>
+                                </div>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                <button type="button" onclick="copyMonitoringTablesSql()" class="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center space-x-1.5 transition">
+                                    <i class="fa-solid fa-copy"></i>
+                                    <span>Salin SQL Monitoring</span>
+                                </button>
+                                <button type="button" onclick="switchTab('tab-settings')" class="min-h-[36px] px-3 py-1.5 rounded-xl bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs transition">
+                                    Pengaturan
+                                </button>
+                            </div>
+                        </div>
+
                         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-6">
                             <!-- LIVE USER -->
                             <div class="p-4 sm:p-5 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-3.5">
@@ -1213,12 +1233,18 @@
                             </div>
 
                             <div class="space-y-2.5">
-                                <div class="flex items-center justify-between gap-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
                                     <h4 class="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Skema SQL Tabel Supabase (Siap Salin)</h4>
-                                    <button type="button" onclick="copySupabaseSql()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center space-x-1.5 transition">
-                                        <i class="fa-solid fa-copy"></i>
-                                        <span>Salin SQL</span>
-                                    </button>
+                                    <div class="flex items-center gap-1.5">
+                                        <button type="button" onclick="copyMonitoringTablesSql()" class="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center space-x-1 transition">
+                                            <i class="fa-solid fa-copy"></i>
+                                            <span>SQL Monitoring</span>
+                                        </button>
+                                        <button type="button" onclick="copySupabaseSql()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center space-x-1.5 transition">
+                                            <i class="fa-solid fa-copy"></i>
+                                            <span>Salin SQL</span>
+                                        </button>
+                                    </div>
                                 </div>
                                 <textarea id="supabase-sql-schema" readonly rows="11" class="w-full bg-slate-900 text-sky-200 font-mono text-[10.5px] leading-relaxed rounded-xl p-3 border border-slate-700 focus:outline-none select-all">-- Jalankan SELURUH skrip ini di Supabase Dashboard > SQL Editor > Run
 CREATE TABLE IF NOT EXISTS public.app_users (
@@ -1244,6 +1270,9 @@ CREATE TABLE IF NOT EXISTS public.attendances (
   distance_meters integer,
   created_at timestamptz DEFAULT now()
 );
+
+-- Pastikan kolom notes tersedia jika tabel attendances dibuat dari versi lama
+ALTER TABLE IF EXISTS public.attendances ADD COLUMN IF NOT EXISTS notes text DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.journals (
   id text PRIMARY KEY,
@@ -1675,13 +1704,56 @@ NOTIFY pgrst, 'reload schema';
 
         // Akun admin awal hanya dibuat otomatis bila tabel/database masih benar-benar kosong
         const DEFAULT_ADMIN_SEED = {
-            id: 'u-admin-default',
+            id: '00000000-0000-4000-8000-000000000001',
             username: 'admin',
             name: 'Administrator PKL',
             role: 'admin',
             dept: APP_CONFIG.SCHOOL_NAME,
             passwordPlain: 'admin123'
         };
+
+        // SQL ringkas khusus untuk menambahkan tabel monitoring opsional (login_logs & live_users) serta kolom notes pada attendances
+        const MONITORING_TABLES_SQL = `-- Jalankan di Supabase Dashboard > SQL Editor > Run
+ALTER TABLE IF EXISTS public.attendances ADD COLUMN IF NOT EXISTS notes text DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS public.login_logs (
+  id text PRIMARY KEY,
+  user_id text,
+  username text,
+  name text,
+  role text,
+  action text,
+  device text,
+  date text,
+  time text,
+  timestamp timestamptz DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.live_users (
+  user_id text PRIMARY KEY,
+  username text,
+  name text,
+  role text,
+  dept text,
+  device text,
+  active_tab text,
+  login_time text,
+  last_seen timestamptz DEFAULT now()
+);
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.login_logs, public.live_users TO anon, authenticated;
+
+ALTER TABLE public.login_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.live_users ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "allow_all_login_logs" ON public.login_logs;
+CREATE POLICY "allow_all_login_logs" ON public.login_logs FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "allow_all_live_users" ON public.live_users;
+CREATE POLICY "allow_all_live_users" ON public.live_users FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+NOTIFY pgrst, 'reload schema';`;
 
         // Logo Emblem SVG bawaan (disesuaikan dengan perisai lotus biru-langit, teks SMK oranye bergaris putih, NEGERI, angka 9, dan SURAKARTA)
         const SMKN9_EMBLEM_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(`
@@ -1758,10 +1830,15 @@ NOTIFY pgrst, 'reload schema';
         let isUsersTableSynced = false;
         let lastUsersSyncTime = '';
         let supabaseTableErrors = {};
+        let supabaseOptionalTablesReady = {
+            login_logs: true,
+            live_users: true
+        };
         let supabaseRealtimeChannel = null;
         let isRealtimeSubscribed = false;
         let realtimeSyncTimer = null;
         const CORE_SUPABASE_TABLES = ['app_users', 'attendances', 'journals', 'app_settings'];
+        const OPTIONAL_SUPABASE_TABLES = ['login_logs', 'live_users'];
         const SUPABASE_TABLES = [
             { name: 'app_users', pk: 'id' },
             { name: 'attendances', pk: 'id' },
@@ -1833,6 +1910,58 @@ NOTIFY pgrst, 'reload schema';
         function isSafeImageSrc(src) {
             if (!src || typeof src !== 'string') return false;
             return src.startsWith('data:image/') || src.startsWith('https://') || src.startsWith('http://');
+        }
+
+        function isMissingTableError(err) {
+            if (!err) return false;
+            const code = typeof err === 'object' && err.code ? String(err.code) : '';
+            const rawMsg = typeof err === 'string'
+                ? err
+                : (err.message || err.error_description || err.details || err.hint || '');
+            return code === '42P01' || code === 'PGRST205' || /relation .* does not exist|could not find the table/i.test(rawMsg);
+        }
+
+        function isMissingColumnError(err, columnName = '') {
+            if (!err) return false;
+            const code = typeof err === 'object' && err.code ? String(err.code) : '';
+            const rawMsg = typeof err === 'string'
+                ? err
+                : (err.message || err.error_description || err.details || err.hint || '');
+            const isColErr = code === '42703' || code === 'PGRST204' || /column .* does not exist|could not find the .* column/i.test(rawMsg);
+            if (!isColErr) return false;
+            return columnName ? rawMsg.toLowerCase().includes(columnName.toLowerCase()) : true;
+        }
+
+        function applyDiagnosticsToOptionalFlags(results) {
+            OPTIONAL_SUPABASE_TABLES.forEach(tbl => {
+                const entry = (results || []).find(r => r.table === tbl);
+                if (!entry) return;
+                supabaseOptionalTablesReady[tbl] = Boolean(entry.ok);
+                if (entry.ok) {
+                    delete supabaseTableErrors[tbl];
+                } else {
+                    supabaseTableErrors[tbl] = entry.errorMsg;
+                }
+            });
+            renderMonitoringSqlWarning();
+        }
+
+        function renderMonitoringSqlWarning() {
+            const box = document.getElementById('monitoring-sql-warning');
+            const txt = document.getElementById('monitoring-sql-warning-text');
+            if (!box || !txt) return;
+
+            if (dbMode !== 'supabase' || currentUser?.role !== 'admin') {
+                box.classList.add('hidden');
+                return;
+            }
+            const missing = OPTIONAL_SUPABASE_TABLES.filter(tbl => !supabaseOptionalTablesReady[tbl]);
+            if (missing.length === 0) {
+                box.classList.add('hidden');
+                return;
+            }
+            txt.textContent = `Tabel ${missing.join(' & ')} belum ditemukan di database Supabase. Fitur utama tetap berjalan normal dan cloud sinkron, sedangkan Live User & Log Login sementara disimpan lokal di browser ini. Klik "Salin SQL Monitoring" lalu jalankan di SQL Editor Supabase.`;
+            box.classList.remove('hidden');
         }
 
         // Lindungi export CSV dari CSV formula injection
@@ -2028,8 +2157,14 @@ NOTIFY pgrst, 'reload schema';
                     pill.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0';
                 }
                 if (detail) {
-                    detail.textContent = 'Status saat ini: Terhubung ke database Cloud Supabase. Semua perangkat tersinkronisasi.';
-                    detail.className = 'text-[11px] font-semibold text-emerald-700';
+                    const missingOpt = OPTIONAL_SUPABASE_TABLES.filter(t => !supabaseOptionalTablesReady[t]);
+                    if (missingOpt.length > 0) {
+                        detail.textContent = `Status saat ini: Terhubung ke Supabase (tabel inti aktif; tabel monitoring opsional ${missingOpt.join(' & ')} belum dibuat sehingga sementara memakai LocalStorage).`;
+                        detail.className = 'text-[11px] font-semibold text-amber-700';
+                    } else {
+                        detail.textContent = 'Status saat ini: Terhubung ke database Cloud Supabase. Semua perangkat tersinkronisasi.';
+                        detail.className = 'text-[11px] font-semibold text-emerald-700';
+                    }
                 }
             } else {
                 const cfg = getEffectiveSupabaseConfig();
@@ -2059,6 +2194,7 @@ NOTIFY pgrst, 'reload schema';
                 const cfg = getEffectiveSupabaseConfig();
                 lastSupabaseError = '';
                 supabaseTableErrors = {};
+                supabaseOptionalTablesReady = { login_logs: true, live_users: true };
                 isUsersTableSynced = false;
 
                 if (cfg.url || cfg.key) {
@@ -2072,18 +2208,14 @@ NOTIFY pgrst, 'reload schema';
                         try {
                             const testClient = createSupabaseClientSafe(cfg.url, cfg.key);
                             const diag = await diagnoseSupabaseTables(testClient, false);
-                            // Wajibkan 4 tabel inti agar sync akun tidak diblokir oleh tabel log opsional
+                            // Wajibkan 4 tabel inti agar sync akun & presensi tidak diblokir oleh tabel monitoring opsional
                             const coreFailed = diag.filter(d => CORE_SUPABASE_TABLES.includes(d.table) && !d.ok);
-                            const optFailed = diag.filter(d => !CORE_SUPABASE_TABLES.includes(d.table) && !d.ok);
                             if (coreFailed.length > 0) {
                                 throw new Error(coreFailed[0].errorMsg);
                             }
                             supabaseClient = testClient;
                             dbMode = 'supabase';
-                            if (optFailed.length > 0) {
-                                lastSupabaseError = `Sebagian tabel monitoring belum siap: ${optFailed[0].errorMsg}`;
-                                showToast(lastSupabaseError, 'warning');
-                            }
+                            applyDiagnosticsToOptionalFlags(diag);
                         } catch (err) {
                             console.error('Koneksi Supabase gagal, beralih ke LocalStorage:', err);
                             supabaseClient = null;
@@ -2098,12 +2230,13 @@ NOTIFY pgrst, 'reload schema';
                 }
 
                 updateConnectionBadge();
-                await this.syncAll();
+                await this.syncAll({ silent: true });
                 await this.ensureDefaultAdminExists();
                 if (dbMode === 'supabase' && supabaseClient) {
                     setupSupabaseRealtime();
                 }
                 updateUsersSyncStatusUI();
+                renderMonitoringSqlWarning();
             },
 
             async ensureDefaultAdminExists() {
@@ -2168,20 +2301,32 @@ NOTIFY pgrst, 'reload schema';
                 }
             },
 
-            async syncAll() {
+            async syncAll(options = {}) {
+                const { forceCheckOptional = false, silent = false } = options;
+
                 if (dbMode === 'supabase' && supabaseClient) {
                     try {
+                        const shouldQueryLogs = forceCheckOptional || supabaseOptionalTablesReady.login_logs;
+                        const shouldQueryLive = forceCheckOptional || supabaseOptionalTablesReady.live_users;
+
+                        const logsPromise = shouldQueryLogs
+                            ? supabaseClient.from('login_logs').select('*').order('timestamp', { ascending: false }).limit(MAX_LOGIN_LOGS)
+                            : Promise.resolve({ skipped: true });
+                        const livePromise = shouldQueryLive
+                            ? supabaseClient.from('live_users').select('*').order('last_seen', { ascending: false })
+                            : Promise.resolve({ skipped: true });
+
                         const [uRes, aRes, jRes, sRes, lRes, liveRes] = await Promise.all([
                             supabaseClient.from('app_users').select('*').order('name', { ascending: true }),
                             supabaseClient.from('attendances').select('*').order('date', { ascending: false }),
                             supabaseClient.from('journals').select('*').order('date', { ascending: false }),
                             supabaseClient.from('app_settings').select('*'),
-                            supabaseClient.from('login_logs').select('*').order('timestamp', { ascending: false }).limit(MAX_LOGIN_LOGS),
-                            supabaseClient.from('live_users').select('*').order('last_seen', { ascending: false })
+                            logsPromise,
+                            livePromise
                         ]);
 
-                        // Perbarui cache masing-masing tabel secara independen agar error 1 tabel tidak membatalkan tabel app_users
-                        const errors = [];
+                        // Perbarui cache masing-masing tabel secara independen agar error 1 tabel tidak membatalkan tabel inti
+                        const coreErrors = [];
                         supabaseTableErrors = {};
 
                         if (!uRes.error) {
@@ -2191,21 +2336,21 @@ NOTIFY pgrst, 'reload schema';
                         } else {
                             isUsersTableSynced = false;
                             supabaseTableErrors.app_users = formatSupabaseError(uRes.error, 'app_users');
-                            errors.push(supabaseTableErrors.app_users);
+                            coreErrors.push(supabaseTableErrors.app_users);
                         }
 
                         if (!aRes.error) {
                             cache.attendances = aRes.data || [];
                         } else {
                             supabaseTableErrors.attendances = formatSupabaseError(aRes.error, 'attendances');
-                            errors.push(supabaseTableErrors.attendances);
+                            coreErrors.push(supabaseTableErrors.attendances);
                         }
 
                         if (!jRes.error) {
                             cache.journals = jRes.data || [];
                         } else {
                             supabaseTableErrors.journals = formatSupabaseError(jRes.error, 'journals');
-                            errors.push(supabaseTableErrors.journals);
+                            coreErrors.push(supabaseTableErrors.journals);
                         }
 
                         if (!sRes.error) {
@@ -2218,38 +2363,56 @@ NOTIFY pgrst, 'reload schema';
                             cache.supervisorMap = (mapRow && mapRow.value) ? mapRow.value : {};
                         } else {
                             supabaseTableErrors.app_settings = formatSupabaseError(sRes.error, 'app_settings');
-                            errors.push(supabaseTableErrors.app_settings);
+                            coreErrors.push(supabaseTableErrors.app_settings);
                         }
 
-                        if (!lRes.error) {
-                            cache.loginLogs = lRes.data || [];
+                        // Tabel monitoring opsional (fallback otomatis ke LocalStorage bila belum dibuat di Supabase)
+                        if (lRes && !lRes.skipped) {
+                            if (!lRes.error) {
+                                supabaseOptionalTablesReady.login_logs = true;
+                                cache.loginLogs = lRes.data || [];
+                            } else {
+                                if (isMissingTableError(lRes.error)) {
+                                    supabaseOptionalTablesReady.login_logs = false;
+                                }
+                                supabaseTableErrors.login_logs = formatSupabaseError(lRes.error, 'login_logs');
+                                cache.loginLogs = LocalDB.read(STORAGE_KEYS.LOGIN_LOGS, []);
+                            }
                         } else {
-                            supabaseTableErrors.login_logs = formatSupabaseError(lRes.error, 'login_logs');
-                            errors.push(supabaseTableErrors.login_logs);
+                            cache.loginLogs = LocalDB.read(STORAGE_KEYS.LOGIN_LOGS, []);
                         }
 
-                        if (!liveRes.error) {
-                            cache.liveUsers = liveRes.data || [];
+                        if (liveRes && !liveRes.skipped) {
+                            if (!liveRes.error) {
+                                supabaseOptionalTablesReady.live_users = true;
+                                cache.liveUsers = liveRes.data || [];
+                            } else {
+                                if (isMissingTableError(liveRes.error)) {
+                                    supabaseOptionalTablesReady.live_users = false;
+                                }
+                                supabaseTableErrors.live_users = formatSupabaseError(liveRes.error, 'live_users');
+                                cache.liveUsers = LocalDB.read(STORAGE_KEYS.LIVE_USERS, []);
+                            }
                         } else {
-                            supabaseTableErrors.live_users = formatSupabaseError(liveRes.error, 'live_users');
-                            errors.push(supabaseTableErrors.live_users);
+                            cache.liveUsers = LocalDB.read(STORAGE_KEYS.LIVE_USERS, []);
                         }
 
-                        lastSupabaseError = errors.length > 0 ? errors[0] : '';
+                        lastSupabaseError = coreErrors.length > 0 ? coreErrors[0] : '';
                         reconcileCurrentUserWithCache();
                         updateConnectionBadge();
                         updateUsersSyncStatusUI();
+                        renderMonitoringSqlWarning();
 
-                        if (errors.length > 0) {
-                            console.warn('Sinkronisasi sebagian gagal:', errors);
-                            showToast(`Kendala sinkronisasi cloud: ${lastSupabaseError}`, 'warning');
+                        if (coreErrors.length > 0) {
+                            console.warn('Sinkronisasi tabel inti gagal:', coreErrors);
+                            if (!silent) showToast(`Kendala sinkronisasi cloud: ${lastSupabaseError}`, 'warning');
                             populateSupabaseSettingsForm();
                         }
                         return;
                     } catch (err) {
                         console.error('Gagal sinkronisasi Supabase:', err);
                         lastSupabaseError = formatSupabaseError(err);
-                        showToast(`Gagal sinkronisasi cloud: ${lastSupabaseError}`, 'error');
+                        if (!silent) showToast(`Gagal sinkronisasi cloud: ${lastSupabaseError}`, 'error');
                         updateUsersSyncStatusUI();
                         updateLoginDbErrorBanner();
                         populateSupabaseSettingsForm();
@@ -2271,6 +2434,7 @@ NOTIFY pgrst, 'reload schema';
                 }
                 lastUsersSyncTime = getCurrentTimeString();
                 updateUsersSyncStatusUI();
+                renderMonitoringSqlWarning();
             },
 
             async saveUser(userObj) {
@@ -2337,7 +2501,13 @@ NOTIFY pgrst, 'reload schema';
 
             async saveAttendance(attObj) {
                 if (dbMode === 'supabase' && supabaseClient) {
-                    const { error } = await supabaseClient.from('attendances').upsert(attObj, { onConflict: 'id' });
+                    let { error } = await supabaseClient.from('attendances').upsert(attObj, { onConflict: 'id' });
+                    // Fallback jika tabel attendances dibuat dari versi SQL lama tanpa kolom notes
+                    if (error && isMissingColumnError(error, 'notes')) {
+                        const { notes: _ignoredNotes, ...withoutNotes } = attObj;
+                        const retry = await supabaseClient.from('attendances').upsert(withoutNotes, { onConflict: 'id' });
+                        error = retry.error;
+                    }
                     if (error) throw error;
                 }
                 const idx = cache.attendances.findIndex(a => a.id === attObj.id);
@@ -2421,23 +2591,36 @@ NOTIFY pgrst, 'reload schema';
                     timestamp: new Date().toISOString()
                 };
                 cache.loginLogs = [newEntry, ...cache.loginLogs].slice(0, MAX_LOGIN_LOGS);
-                if (dbMode === 'supabase' && supabaseClient) {
+                if (dbMode === 'supabase' && supabaseClient && supabaseOptionalTablesReady.login_logs) {
                     const { error } = await supabaseClient.from('login_logs').insert(newEntry);
-                    if (error) console.warn('Gagal menyimpan login_logs ke Supabase:', formatSupabaseError(error, 'login_logs'));
+                    if (error) {
+                        if (isMissingTableError(error)) {
+                            supabaseOptionalTablesReady.login_logs = false;
+                            supabaseTableErrors.login_logs = formatSupabaseError(error, 'login_logs');
+                            renderMonitoringSqlWarning();
+                        }
+                        LocalDB.write(STORAGE_KEYS.LOGIN_LOGS, cache.loginLogs);
+                    }
                 } else {
                     LocalDB.write(STORAGE_KEYS.LOGIN_LOGS, cache.loginLogs);
                 }
             },
 
             async clearLoginLogs() {
-                if (dbMode === 'supabase' && supabaseClient) {
-                    const { error } = await supabaseClient.from('login_logs').delete().neq('id', '');
-                    if (error) throw error;
+                if (dbMode === 'supabase' && supabaseClient && supabaseOptionalTablesReady.login_logs) {
+                    const { error } = await supabaseClient.from('login_logs').delete().not('id', 'is', null);
+                    if (error) {
+                        if (isMissingTableError(error)) {
+                            supabaseOptionalTablesReady.login_logs = false;
+                            supabaseTableErrors.login_logs = formatSupabaseError(error, 'login_logs');
+                            renderMonitoringSqlWarning();
+                        } else {
+                            throw error;
+                        }
+                    }
                 }
                 cache.loginLogs = [];
-                if (dbMode !== 'supabase') {
-                    LocalDB.write(STORAGE_KEYS.LOGIN_LOGS, []);
-                }
+                LocalDB.write(STORAGE_KEYS.LOGIN_LOGS, []);
             },
 
             getActiveLiveUsers() {
@@ -2460,9 +2643,16 @@ NOTIFY pgrst, 'reload schema';
                     last_seen: new Date().toISOString()
                 };
                 cache.liveUsers = [updated, ...cache.liveUsers.filter(i => i.user_id !== user.id)];
-                if (dbMode === 'supabase' && supabaseClient) {
+                if (dbMode === 'supabase' && supabaseClient && supabaseOptionalTablesReady.live_users) {
                     const { error } = await supabaseClient.from('live_users').upsert(updated, { onConflict: 'user_id' });
-                    if (error) console.warn('Gagal memperbarui live_users di Supabase:', formatSupabaseError(error, 'live_users'));
+                    if (error) {
+                        if (isMissingTableError(error)) {
+                            supabaseOptionalTablesReady.live_users = false;
+                            supabaseTableErrors.live_users = formatSupabaseError(error, 'live_users');
+                            renderMonitoringSqlWarning();
+                        }
+                        LocalDB.write(STORAGE_KEYS.LIVE_USERS, cache.liveUsers);
+                    }
                 } else {
                     LocalDB.write(STORAGE_KEYS.LIVE_USERS, cache.liveUsers);
                 }
@@ -2470,9 +2660,16 @@ NOTIFY pgrst, 'reload schema';
 
             async removeLiveUser(userId) {
                 cache.liveUsers = cache.liveUsers.filter(i => i.user_id !== userId);
-                if (dbMode === 'supabase' && supabaseClient) {
+                if (dbMode === 'supabase' && supabaseClient && supabaseOptionalTablesReady.live_users) {
                     const { error } = await supabaseClient.from('live_users').delete().eq('user_id', userId);
-                    if (error) console.warn('Gagal menghapus live_users di Supabase:', formatSupabaseError(error, 'live_users'));
+                    if (error) {
+                        if (isMissingTableError(error)) {
+                            supabaseOptionalTablesReady.live_users = false;
+                            supabaseTableErrors.live_users = formatSupabaseError(error, 'live_users');
+                            renderMonitoringSqlWarning();
+                        }
+                        LocalDB.write(STORAGE_KEYS.LIVE_USERS, cache.liveUsers);
+                    }
                 } else {
                     LocalDB.write(STORAGE_KEYS.LIVE_USERS, cache.liveUsers);
                 }
@@ -2520,9 +2717,9 @@ NOTIFY pgrst, 'reload schema';
 
                 if (dbMode === 'supabase' && supabaseClient) {
                     if (mode === 'replace') {
-                        await supabaseClient.from('attendances').delete().neq('id', '');
-                        await supabaseClient.from('journals').delete().neq('id', '');
-                        await supabaseClient.from('app_users').delete().neq('id', '');
+                        await supabaseClient.from('attendances').delete().not('id', 'is', null);
+                        await supabaseClient.from('journals').delete().not('id', 'is', null);
+                        await supabaseClient.from('app_users').delete().not('id', 'is', null);
                     }
                     // Chunk upsert agar aman untuk file backup besar
                     const chunkUpsert = async (table, rows) => {
@@ -2617,7 +2814,7 @@ NOTIFY pgrst, 'reload schema';
             try {
                 // Pastikan data terbaru bila menggunakan Supabase Cloud
                 if (dbMode === 'supabase') {
-                    await DataStore.syncAll();
+                    await DataStore.syncAll({ silent: true });
                     await DataStore.ensureDefaultAdminExists();
                 }
 
@@ -2766,9 +2963,10 @@ NOTIFY pgrst, 'reload schema';
                 await DataStore.pingLiveUser(currentUser, currentActiveTab);
                 if (currentUser.role === 'admin' && dbMode === 'supabase') {
                     if (currentActiveTab === 'tab-monitoring') {
-                        await DataStore.syncAll();
+                        await DataStore.syncAll({ silent: true });
                         renderLiveUsersPanel();
                         renderLoginLogsPanel();
+                        renderMonitoringSqlWarning();
                     } else if (currentActiveTab === 'tab-users') {
                         await DataStore.syncUsers();
                         renderUserTable();
@@ -3840,23 +4038,57 @@ NOTIFY pgrst, 'reload schema';
             }
         }
 
-        // Salin SQL aman di semua browser & iframe (menggunakan document.execCommand('copy'))
+        function copyTextToClipboard(text, successMsg, failMsg) {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                navigator.clipboard.writeText(text).then(() => {
+                    showToast(successMsg, 'success');
+                }).catch(() => {
+                    fallbackCopyText(text, successMsg, failMsg);
+                });
+            } else {
+                fallbackCopyText(text, successMsg, failMsg);
+            }
+        }
+
+        function fallbackCopyText(text, successMsg, failMsg) {
+            const temp = document.createElement('textarea');
+            temp.value = text;
+            temp.setAttribute('readonly', '');
+            temp.style.position = 'fixed';
+            temp.style.left = '-9999px';
+            document.body.appendChild(temp);
+            temp.select();
+            temp.setSelectionRange(0, 99999);
+            try {
+                const ok = document.execCommand('copy');
+                showToast(ok ? successMsg : failMsg, ok ? 'success' : 'warning');
+            } catch {
+                showToast(failMsg, 'warning');
+            } finally {
+                document.body.removeChild(temp);
+            }
+        }
+
+        // Salin SQL lengkap aman di semua browser & iframe
         function copySupabaseSql() {
             const ta = document.getElementById('supabase-sql-schema');
             if (!ta) return;
             ta.select();
             ta.setSelectionRange(0, 99999);
-            try {
-                const ok = document.execCommand('copy');
-                if (ok) {
-                    showToast('Skema SQL Supabase berhasil disalin ke clipboard.', 'success');
-                } else {
-                    showToast('Gagal menyalin otomatis. Tekan Ctrl+C setelah teks terpilih.', 'warning');
-                }
-            } catch (err) {
-                console.warn('Copy SQL gagal:', err);
-                showToast('Gagal menyalin otomatis. Silakan salin manual (Ctrl+C).', 'warning');
-            }
+            copyTextToClipboard(
+                ta.value,
+                'Skema SQL Supabase lengkap berhasil disalin ke clipboard.',
+                'Gagal menyalin otomatis. Tekan Ctrl+C setelah teks terpilih.'
+            );
+        }
+
+        // Salin SQL khusus tabel monitoring (login_logs, live_users) + kolom notes
+        function copyMonitoringTablesSql() {
+            copyTextToClipboard(
+                MONITORING_TABLES_SQL,
+                'SQL tabel monitoring (login_logs & live_users) disalin. Jalankan di SQL Editor Supabase.',
+                'Gagal menyalin otomatis. Buka menu Pengaturan lalu salin SQL secara manual.'
+            );
         }
 
         // Unduh template CSV akun pengguna
@@ -4084,14 +4316,22 @@ NOTIFY pgrst, 'reload schema';
         async function refreshLiveAndLogs(showNotif = false) {
             try {
                 if (dbMode === 'supabase') {
-                    await DataStore.syncAll();
+                    await DataStore.syncAll({ forceCheckOptional: showNotif, silent: !showNotif });
                 } else {
                     cache.liveUsers = LocalDB.read(STORAGE_KEYS.LIVE_USERS, []);
                     cache.loginLogs = LocalDB.read(STORAGE_KEYS.LOGIN_LOGS, []);
                 }
                 renderLiveUsersPanel();
                 renderLoginLogsPanel();
-                if (showNotif) showToast('Data Live User & Log Login berhasil diperbarui.', 'success');
+                renderMonitoringSqlWarning();
+                if (showNotif) {
+                    const missing = dbMode === 'supabase' ? OPTIONAL_SUPABASE_TABLES.filter(t => !supabaseOptionalTablesReady[t]) : [];
+                    if (missing.length > 0) {
+                        showToast(`Tabel ${missing.join(' & ')} belum dibuat di Supabase — menampilkan data lokal sementara.`, 'info');
+                    } else {
+                        showToast('Data Live User & Log Login berhasil diperbarui.', 'success');
+                    }
+                }
             } catch (err) {
                 console.error('refreshLiveAndLogs error:', err);
                 if (showNotif) showToast('Gagal memperbarui data monitoring.', 'error');
@@ -4156,7 +4396,7 @@ NOTIFY pgrst, 'reload schema';
                 : (err.message || err.error_description || err.details || err.hint || 'Kesalahan tidak diketahui');
             const code = typeof err === 'object' && err.code ? err.code : '';
 
-            if (code === '42P01' || code === 'PGRST205' || /relation .* does not exist|could not find the table/i.test(rawMsg)) {
+            if (isMissingTableError(err)) {
                 return `${prefix}Tabel belum dibuat atau cache skema belum dimuat. Jalankan Skema SQL di SQL Editor Supabase.`;
             }
             if (code === '42501' || /permission denied|row-level security/i.test(rawMsg)) {
@@ -4180,12 +4420,22 @@ NOTIFY pgrst, 'reload schema';
                 try {
                     const { error } = await client.from(tbl.name).select(tbl.pk).limit(1);
                     if (error) {
-                        results.push({ table: tbl.name, ok: false, errorMsg: formatSupabaseError(error, tbl.name) });
+                        results.push({
+                            table: tbl.name,
+                            ok: false,
+                            isMissingTable: isMissingTableError(error),
+                            errorMsg: formatSupabaseError(error, tbl.name)
+                        });
                     } else {
-                        results.push({ table: tbl.name, ok: true, errorMsg: '' });
+                        results.push({ table: tbl.name, ok: true, isMissingTable: false, errorMsg: '' });
                     }
                 } catch (err) {
-                    results.push({ table: tbl.name, ok: false, errorMsg: formatSupabaseError(err, tbl.name) });
+                    results.push({
+                        table: tbl.name,
+                        ok: false,
+                        isMissingTable: isMissingTableError(err),
+                        errorMsg: formatSupabaseError(err, tbl.name)
+                    });
                 }
             }
 
@@ -4199,9 +4449,9 @@ NOTIFY pgrst, 'reload schema';
                     }, { onConflict: 'key' });
                     if (upErr) throw upErr;
                     await client.from('app_settings').delete().eq('key', probeKey);
-                    results.push({ table: 'izin_tulis (RLS)', ok: true, errorMsg: '' });
+                    results.push({ table: 'izin_tulis (RLS)', ok: true, isMissingTable: false, errorMsg: '' });
                 } catch (err) {
-                    results.push({ table: 'izin_tulis (RLS)', ok: false, errorMsg: formatSupabaseError(err, 'izin_tulis (RLS)') });
+                    results.push({ table: 'izin_tulis (RLS)', ok: false, isMissingTable: false, errorMsg: formatSupabaseError(err, 'izin_tulis (RLS)') });
                 }
             }
 
@@ -4214,16 +4464,27 @@ NOTIFY pgrst, 'reload schema';
             if (!box || !list) return;
 
             box.classList.remove('hidden');
-            list.innerHTML = (results || []).map(r => `
-                <div class="flex items-start justify-between gap-2 p-2 rounded-xl border ${r.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}">
-                    <div class="min-w-0">
-                        <div class="font-mono font-bold">${escapeHtml(r.table)}</div>
-                        ${r.ok ? '' : `<div class="text-[10.5px] leading-snug mt-0.5 break-words">${escapeHtml(r.errorMsg)}</div>`}
-                    </div>
-                    <span class="shrink-0 font-bold text-[10.5px]">
-                        ${r.ok ? '<i class="fa-solid fa-circle-check text-emerald-600 mr-1"></i>OK' : '<i class="fa-solid fa-circle-xmark text-rose-600 mr-1"></i>Gagal'}
-                    </span>
-                </div>`).join('');
+            list.innerHTML = (results || []).map(r => {
+                const isOptionalMissing = !r.ok && OPTIONAL_SUPABASE_TABLES.includes(r.table) && r.isMissingTable;
+                const boxCls = r.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : isOptionalMissing
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900';
+                const statusHtml = r.ok
+                    ? '<i class="fa-solid fa-circle-check text-emerald-600 mr-1"></i>OK'
+                    : isOptionalMissing
+                        ? '<i class="fa-solid fa-circle-info text-amber-600 mr-1"></i>Opsional'
+                        : '<i class="fa-solid fa-circle-xmark text-rose-600 mr-1"></i>Gagal';
+                return `
+                    <div class="flex items-start justify-between gap-2 p-2 rounded-xl border ${boxCls}">
+                        <div class="min-w-0">
+                            <div class="font-mono font-bold">${escapeHtml(r.table)}</div>
+                            ${r.ok ? '' : `<div class="text-[10.5px] leading-snug mt-0.5 break-words">${escapeHtml(r.errorMsg)}</div>`}
+                        </div>
+                        <span class="shrink-0 font-bold text-[10.5px]">${statusHtml}</span>
+                    </div>`;
+            }).join('');
         }
 
         function validateSupabaseCredentials(rawUrl, rawKey) {
@@ -4315,7 +4576,7 @@ NOTIFY pgrst, 'reload schema';
                     if (scope === 'users') {
                         await DataStore.syncUsers();
                     } else {
-                        await DataStore.syncAll();
+                        await DataStore.syncAll({ silent: true });
                     }
                     refreshAllDashboardData();
                 }, 400);
@@ -4518,7 +4779,7 @@ NOTIFY pgrst, 'reload schema';
                 renderSupabaseDiagnostics(results);
 
                 const coreFailed = results.filter(r => (CORE_SUPABASE_TABLES.includes(r.table) || r.table === 'izin_tulis (RLS)') && !r.ok);
-                const optFailed = results.filter(r => !CORE_SUPABASE_TABLES.includes(r.table) && r.table !== 'izin_tulis (RLS)' && !r.ok);
+                const optFailed = results.filter(r => OPTIONAL_SUPABASE_TABLES.includes(r.table) && !r.ok);
                 if (coreFailed.length > 0) {
                     lastSupabaseError = coreFailed[0].errorMsg;
                     updateConnectionBadge();
@@ -4530,9 +4791,10 @@ NOTIFY pgrst, 'reload schema';
                 LocalDB.write(STORAGE_KEYS.SUPABASE_CONFIG, { url: cleanUrl, key: cleanKey });
                 supabaseClient = testClient;
                 dbMode = 'supabase';
-                lastSupabaseError = optFailed.length > 0 ? optFailed[0].errorMsg : '';
+                lastSupabaseError = '';
+                applyDiagnosticsToOptionalFlags(results);
 
-                await DataStore.syncAll();
+                await DataStore.syncAll({ silent: true });
                 await DataStore.ensureDefaultAdminExists();
                 reconcileCurrentUserWithCache();
                 setupSupabaseRealtime();
@@ -4542,11 +4804,13 @@ NOTIFY pgrst, 'reload schema';
                 refreshAllDashboardData();
 
                 const warnBox = document.getElementById('admin-deploy-warning');
-                if (warnBox && !lastSupabaseError) warnBox.classList.add('hidden');
+                if (warnBox) warnBox.classList.add('hidden');
 
                 const unsynced = getUnsyncedLocalUsers();
                 if (unsynced.length > 0) {
                     showToast(`Terhubung ke Supabase! Ada ${unsynced.length} akun lokal belum diunggah — klik "Unggah Data Lokal".`, 'warning');
+                } else if (optFailed.length > 0) {
+                    showToast(`Terhubung ke tabel inti Supabase! Tabel monitoring (${optFailed.map(o => o.table).join(', ')}) dapat ditambahkan lewat tombol "SQL Monitoring".`, 'info');
                 } else {
                     showToast('Berhasil terhubung ke database Cloud Supabase!', 'success');
                 }
@@ -4581,13 +4845,23 @@ NOTIFY pgrst, 'reload schema';
                 const testClient = createSupabaseClientSafe(rawUrl, rawKey);
                 const results = await diagnoseSupabaseTables(testClient, true);
                 renderSupabaseDiagnostics(results);
-                const failed = results.filter(r => !r.ok);
-                if (failed.length === 0) {
+                if (dbMode === 'supabase') {
+                    applyDiagnosticsToOptionalFlags(results);
+                    updateConnectionBadge();
+                }
+
+                const coreFailed = results.filter(r => (CORE_SUPABASE_TABLES.includes(r.table) || r.table === 'izin_tulis (RLS)') && !r.ok);
+                const optFailed = results.filter(r => OPTIONAL_SUPABASE_TABLES.includes(r.table) && !r.ok);
+
+                if (coreFailed.length > 0) {
+                    lastSupabaseError = coreFailed[0].errorMsg;
+                    showToast(`Ditemukan kendala pada tabel inti: ${coreFailed[0].errorMsg}`, 'error');
+                } else if (optFailed.length > 0) {
+                    lastSupabaseError = '';
+                    showToast(`Tabel inti & izin tulis OK! Tabel monitoring opsional (${optFailed.map(o => o.table).join(', ')}) belum dibuat.`, 'info');
+                } else {
                     lastSupabaseError = '';
                     showToast('Seluruh 6 tabel dan izin tulis (RLS) Supabase siap digunakan!', 'success');
-                } else {
-                    lastSupabaseError = failed[0].errorMsg;
-                    showToast(`Ditemukan kendala pada ${failed.length} pemeriksaan. Lihat rincian diagnosa.`, 'warning');
                 }
                 populateSupabaseSettingsForm();
             } catch (err) {
@@ -4643,7 +4917,7 @@ NOTIFY pgrst, 'reload schema';
 
             try {
                 // Ambil data cloud terbaru dulu agar pemetaan username -> id akurat
-                await DataStore.syncAll();
+                await DataStore.syncAll({ silent: true });
 
                 // Selaraskan ID bila username sama dengan akun yang sudah ada di cloud agar tidak bentrok UNIQUE username
                 const cloudIdByUsername = Object.fromEntries(cache.users.map(u => [String(u.username || '').toLowerCase(), u.id]));
@@ -4666,7 +4940,13 @@ NOTIFY pgrst, 'reload schema';
 
                 const chunkUpsert = async (table, rows) => {
                     for (let i = 0; i < rows.length; i += 100) {
-                        const { error } = await supabaseClient.from(table).upsert(rows.slice(i, i + 100), { onConflict: 'id' });
+                        let slice = rows.slice(i, i + 100);
+                        let { error } = await supabaseClient.from(table).upsert(slice, { onConflict: 'id' });
+                        if (table === 'attendances' && error && isMissingColumnError(error, 'notes')) {
+                            slice = slice.map(({ notes: _n, ...rest }) => rest);
+                            const retry = await supabaseClient.from(table).upsert(slice, { onConflict: 'id' });
+                            error = retry.error;
+                        }
                         if (error) throw new Error(formatSupabaseError(error, table));
                     }
                 };
@@ -4677,7 +4957,7 @@ NOTIFY pgrst, 'reload schema';
                 if (Object.keys(preparedMap).length) await DataStore.saveSupervisorMap({ ...cache.supervisorMap, ...preparedMap });
                 if (localSet) await DataStore.saveSettings(localSet);
 
-                await DataStore.syncAll();
+                await DataStore.syncAll({ silent: true });
                 reconcileCurrentUserWithCache();
                 refreshAllDashboardData();
                 showToast(`Sinkronisasi berhasil! ${preparedUsers.length} akun lokal digabungkan ke Supabase.`, 'success');
@@ -4914,12 +5194,13 @@ NOTIFY pgrst, 'reload schema';
                 renderLiveUsersPanel();
                 renderLoginLogsPanel();
                 updateUsersSyncStatusUI();
+                renderMonitoringSqlWarning();
             }
         }
 
         async function syncAndRefreshAll(showNotif = false) {
             try {
-                await DataStore.syncAll();
+                await DataStore.syncAll({ silent: !showNotif });
                 applySchoolBranding();
                 updateGeofenceLabels();
                 populateSupabaseSettingsForm();
