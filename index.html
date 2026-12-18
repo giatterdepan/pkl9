@@ -829,6 +829,40 @@
                             </div>
                         </div>
 
+                        <!-- STATUS SINKRONISASI AKUN SUPABASE -->
+                        <div id="users-sync-status-bar" class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-blue-200 text-xs">
+                            <div class="flex flex-wrap items-center gap-2 min-w-0">
+                                <span id="users-sync-mode-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span>
+                                    <span>Penyimpanan Lokal</span>
+                                </span>
+                                <span id="users-sync-realtime-badge" class="hidden inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                                    <span>Realtime Aktif</span>
+                                </span>
+                                <span id="users-sync-time" class="text-[11px] text-slate-600 font-medium truncate">Menunggu sinkronisasi...</span>
+                            </div>
+                            <button type="button" id="btn-sync-users" onclick="syncUsersNow(true)" class="self-start sm:self-auto shrink-0 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-blue-50 text-[#005aab] border border-blue-200 font-bold text-xs flex items-center space-x-1.5 transition disabled:opacity-60">
+                                <i class="fa-solid fa-rotate-right"></i>
+                                <span>Sinkronkan Akun</span>
+                            </button>
+                        </div>
+
+                        <!-- PERINGATAN AKUN LOKAL BELUM MASUK KE SUPABASE -->
+                        <div id="unsynced-local-users-banner" class="hidden p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="flex items-start space-x-2.5 min-w-0">
+                                <i class="fa-solid fa-cloud-arrow-up text-amber-600 text-base mt-0.5 shrink-0"></i>
+                                <div class="leading-relaxed min-w-0">
+                                    <strong class="block font-extrabold text-amber-900">Ditemukan Akun Lokal yang Belum Ada di Supabase</strong>
+                                    <span id="unsynced-local-users-text" class="break-words">-</span>
+                                </div>
+                            </div>
+                            <button type="button" onclick="pushLocalDataToSupabase()" class="shrink-0 min-h-[38px] px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center justify-center space-x-1.5 transition">
+                                <i class="fa-solid fa-cloud-arrow-up"></i>
+                                <span>Unggah Akun ke Supabase</span>
+                            </button>
+                        </div>
+
                         <!-- FILTER PENCARIAN AKUN -->
                         <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 bg-blue-50/80 p-3 sm:p-3.5 rounded-2xl border border-blue-200">
                             <div class="relative flex-grow">
@@ -1290,6 +1324,28 @@ CREATE POLICY "allow_all_login_logs" ON public.login_logs FOR ALL TO anon, authe
 DROP POLICY IF EXISTS "allow_all_live_users" ON public.live_users;
 CREATE POLICY "allow_all_live_users" ON public.live_users FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+-- Aktifkan Supabase Realtime agar perubahan akun & data otomatis sinkron di semua perangkat
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.app_users;
+EXCEPTION WHEN duplicate_object OR undefined_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.app_settings;
+EXCEPTION WHEN duplicate_object OR undefined_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.attendances;
+EXCEPTION WHEN duplicate_object OR undefined_object THEN NULL;
+END $$;
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.journals;
+EXCEPTION WHEN duplicate_object OR undefined_object THEN NULL;
+END $$;
+
 -- Segarkan cache skema PostgREST agar tabel langsung terbaca oleh API
 NOTIFY pgrst, 'reload schema';
 
@@ -1613,8 +1669,8 @@ NOTIFY pgrst, 'reload schema';
             // === KONFIGURASI SUPABASE CLOUD (UNTUK SINKRONISASI MULTI-PERANGKAT) ===
             // Dapatkan dari Supabase Dashboard > Project Settings > API.
             // Bila dikosongkan, aplikasi otomatis berjalan menggunakan LocalStorage browser.
-            SUPABASE_URL: "https://chqgurfnxgqdwqlyubeo.supabase.co",
-            SUPABASE_ANON_KEY: "sb_publishable_DvSsr5MCnxy3lSRfa9u0lQ_ezRabjdS"
+            SUPABASE_URL: "",
+            SUPABASE_ANON_KEY: ""
         };
 
         // Akun admin awal hanya dibuat otomatis bila tabel/database masih benar-benar kosong
@@ -1700,6 +1756,12 @@ NOTIFY pgrst, 'reload schema';
         let supabaseClient = null;
         let lastSupabaseError = '';
         let isUsersTableSynced = false;
+        let lastUsersSyncTime = '';
+        let supabaseTableErrors = {};
+        let supabaseRealtimeChannel = null;
+        let isRealtimeSubscribed = false;
+        let realtimeSyncTimer = null;
+        const CORE_SUPABASE_TABLES = ['app_users', 'attendances', 'journals', 'app_settings'];
         const SUPABASE_TABLES = [
             { name: 'app_users', pk: 'id' },
             { name: 'attendances', pk: 'id' },
@@ -1993,8 +2055,10 @@ NOTIFY pgrst, 'reload schema';
 
         const DataStore = {
             async init() {
+                teardownSupabaseRealtime();
                 const cfg = getEffectiveSupabaseConfig();
                 lastSupabaseError = '';
+                supabaseTableErrors = {};
                 isUsersTableSynced = false;
 
                 if (cfg.url || cfg.key) {
@@ -2008,12 +2072,18 @@ NOTIFY pgrst, 'reload schema';
                         try {
                             const testClient = createSupabaseClientSafe(cfg.url, cfg.key);
                             const diag = await diagnoseSupabaseTables(testClient, false);
-                            const failed = diag.filter(d => !d.ok);
-                            if (failed.length > 0) {
-                                throw new Error(failed[0].errorMsg);
+                            // Wajibkan 4 tabel inti agar sync akun tidak diblokir oleh tabel log opsional
+                            const coreFailed = diag.filter(d => CORE_SUPABASE_TABLES.includes(d.table) && !d.ok);
+                            const optFailed = diag.filter(d => !CORE_SUPABASE_TABLES.includes(d.table) && !d.ok);
+                            if (coreFailed.length > 0) {
+                                throw new Error(coreFailed[0].errorMsg);
                             }
                             supabaseClient = testClient;
                             dbMode = 'supabase';
+                            if (optFailed.length > 0) {
+                                lastSupabaseError = `Sebagian tabel monitoring belum siap: ${optFailed[0].errorMsg}`;
+                                showToast(lastSupabaseError, 'warning');
+                            }
                         } catch (err) {
                             console.error('Koneksi Supabase gagal, beralih ke LocalStorage:', err);
                             supabaseClient = null;
@@ -2030,6 +2100,10 @@ NOTIFY pgrst, 'reload schema';
                 updateConnectionBadge();
                 await this.syncAll();
                 await this.ensureDefaultAdminExists();
+                if (dbMode === 'supabase' && supabaseClient) {
+                    setupSupabaseRealtime();
+                }
+                updateUsersSyncStatusUI();
             },
 
             async ensureDefaultAdminExists() {
@@ -2056,6 +2130,44 @@ NOTIFY pgrst, 'reload schema';
                 }
             },
 
+            async syncUsers() {
+                if (dbMode !== 'supabase' || !supabaseClient) {
+                    isUsersTableSynced = true;
+                    cache.users = LocalDB.read(STORAGE_KEYS.USERS, []);
+                    cache.supervisorMap = LocalDB.read(STORAGE_KEYS.SUPERVISOR_MAP, {});
+                    lastUsersSyncTime = getCurrentTimeString();
+                    updateUsersSyncStatusUI();
+                    return true;
+                }
+                try {
+                    const [uRes, mapRes] = await Promise.all([
+                        supabaseClient.from('app_users').select('*').order('name', { ascending: true }),
+                        supabaseClient.from('app_settings').select('value').eq('key', 'supervisor_map').maybeSingle()
+                    ]);
+                    if (uRes.error) throw uRes.error;
+                    cache.users = uRes.data || [];
+                    isUsersTableSynced = true;
+                    lastUsersSyncTime = getCurrentTimeString();
+                    delete supabaseTableErrors.app_users;
+                    if (!mapRes.error && mapRes.data && mapRes.data.value) {
+                        cache.supervisorMap = mapRes.data.value;
+                    }
+                    reconcileCurrentUserWithCache();
+                    updateUsersSyncStatusUI();
+                    return true;
+                } catch (err) {
+                    isUsersTableSynced = false;
+                    const errMsg = formatSupabaseError(err, 'app_users');
+                    supabaseTableErrors.app_users = errMsg;
+                    lastSupabaseError = errMsg;
+                    console.error('Gagal sinkronisasi app_users:', err);
+                    updateUsersSyncStatusUI();
+                    updateLoginDbErrorBanner();
+                    populateSupabaseSettingsForm();
+                    return false;
+                }
+            },
+
             async syncAll() {
                 if (dbMode === 'supabase' && supabaseClient) {
                     try {
@@ -2068,45 +2180,84 @@ NOTIFY pgrst, 'reload schema';
                             supabaseClient.from('live_users').select('*').order('last_seen', { ascending: false })
                         ]);
 
+                        // Perbarui cache masing-masing tabel secara independen agar error 1 tabel tidak membatalkan tabel app_users
                         const errors = [];
-                        if (uRes.error) errors.push(formatSupabaseError(uRes.error, 'app_users'));
-                        if (aRes.error) errors.push(formatSupabaseError(aRes.error, 'attendances'));
-                        if (jRes.error) errors.push(formatSupabaseError(jRes.error, 'journals'));
-                        if (sRes.error) errors.push(formatSupabaseError(sRes.error, 'app_settings'));
-                        if (lRes.error) errors.push(formatSupabaseError(lRes.error, 'login_logs'));
-                        if (liveRes.error) errors.push(formatSupabaseError(liveRes.error, 'live_users'));
+                        supabaseTableErrors = {};
 
-                        isUsersTableSynced = !uRes.error;
-                        if (errors.length > 0) {
-                            lastSupabaseError = errors[0];
-                            throw new Error(errors.join(' | '));
+                        if (!uRes.error) {
+                            cache.users = uRes.data || [];
+                            isUsersTableSynced = true;
+                            lastUsersSyncTime = getCurrentTimeString();
+                        } else {
+                            isUsersTableSynced = false;
+                            supabaseTableErrors.app_users = formatSupabaseError(uRes.error, 'app_users');
+                            errors.push(supabaseTableErrors.app_users);
                         }
 
-                        lastSupabaseError = '';
-                        cache.users = uRes.data || [];
-                        cache.attendances = aRes.data || [];
-                        cache.journals = jRes.data || [];
-                        cache.loginLogs = lRes.data || [];
-                        cache.liveUsers = liveRes.data || [];
-
-                        const settingsRows = sRes.data || [];
-                        const geoRow = settingsRows.find(r => r.key === 'geofence');
-                        if (geoRow && geoRow.value) {
-                            appSettings = { ...appSettings, ...geoRow.value };
+                        if (!aRes.error) {
+                            cache.attendances = aRes.data || [];
+                        } else {
+                            supabaseTableErrors.attendances = formatSupabaseError(aRes.error, 'attendances');
+                            errors.push(supabaseTableErrors.attendances);
                         }
-                        const mapRow = settingsRows.find(r => r.key === 'supervisor_map');
-                        cache.supervisorMap = (mapRow && mapRow.value) ? mapRow.value : {};
+
+                        if (!jRes.error) {
+                            cache.journals = jRes.data || [];
+                        } else {
+                            supabaseTableErrors.journals = formatSupabaseError(jRes.error, 'journals');
+                            errors.push(supabaseTableErrors.journals);
+                        }
+
+                        if (!sRes.error) {
+                            const settingsRows = sRes.data || [];
+                            const geoRow = settingsRows.find(r => r.key === 'geofence');
+                            if (geoRow && geoRow.value) {
+                                appSettings = { ...appSettings, ...geoRow.value };
+                            }
+                            const mapRow = settingsRows.find(r => r.key === 'supervisor_map');
+                            cache.supervisorMap = (mapRow && mapRow.value) ? mapRow.value : {};
+                        } else {
+                            supabaseTableErrors.app_settings = formatSupabaseError(sRes.error, 'app_settings');
+                            errors.push(supabaseTableErrors.app_settings);
+                        }
+
+                        if (!lRes.error) {
+                            cache.loginLogs = lRes.data || [];
+                        } else {
+                            supabaseTableErrors.login_logs = formatSupabaseError(lRes.error, 'login_logs');
+                            errors.push(supabaseTableErrors.login_logs);
+                        }
+
+                        if (!liveRes.error) {
+                            cache.liveUsers = liveRes.data || [];
+                        } else {
+                            supabaseTableErrors.live_users = formatSupabaseError(liveRes.error, 'live_users');
+                            errors.push(supabaseTableErrors.live_users);
+                        }
+
+                        lastSupabaseError = errors.length > 0 ? errors[0] : '';
+                        reconcileCurrentUserWithCache();
                         updateConnectionBadge();
+                        updateUsersSyncStatusUI();
+
+                        if (errors.length > 0) {
+                            console.warn('Sinkronisasi sebagian gagal:', errors);
+                            showToast(`Kendala sinkronisasi cloud: ${lastSupabaseError}`, 'warning');
+                            populateSupabaseSettingsForm();
+                        }
                         return;
                     } catch (err) {
                         console.error('Gagal sinkronisasi Supabase:', err);
-                        showToast(`Gagal sinkronisasi cloud: ${lastSupabaseError || formatSupabaseError(err)}`, 'error');
+                        lastSupabaseError = formatSupabaseError(err);
+                        showToast(`Gagal sinkronisasi cloud: ${lastSupabaseError}`, 'error');
+                        updateUsersSyncStatusUI();
                         updateLoginDbErrorBanner();
                         populateSupabaseSettingsForm();
+                        return;
                     }
                 }
 
-                // LocalStorage fallback
+                // LocalStorage fallback (hanya saat mode lokal)
                 isUsersTableSynced = true;
                 cache.users = LocalDB.read(STORAGE_KEYS.USERS, []);
                 cache.attendances = LocalDB.read(STORAGE_KEYS.ATTENDANCES, []);
@@ -2118,44 +2269,70 @@ NOTIFY pgrst, 'reload schema';
                 if (savedSettings) {
                     appSettings = { ...appSettings, ...savedSettings };
                 }
+                lastUsersSyncTime = getCurrentTimeString();
+                updateUsersSyncStatusUI();
             },
 
             async saveUser(userObj) {
+                let savedRecord = sanitizeUserRow(userObj);
                 if (dbMode === 'supabase' && supabaseClient) {
-                    const { error } = await supabaseClient.from('app_users').upsert(userObj, { onConflict: 'id' });
+                    const { data, error } = await supabaseClient
+                        .from('app_users')
+                        .upsert(savedRecord, { onConflict: 'id' })
+                        .select()
+                        .single();
                     if (error) throw error;
+                    if (data) savedRecord = data;
+                    lastUsersSyncTime = getCurrentTimeString();
                 }
-                const idx = cache.users.findIndex(u => u.id === userObj.id);
-                if (idx >= 0) cache.users[idx] = userObj;
-                else cache.users.push(userObj);
+                const idx = cache.users.findIndex(u => u.id === savedRecord.id);
+                if (idx >= 0) cache.users[idx] = savedRecord;
+                else cache.users.push(savedRecord);
+                cache.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
                 if (dbMode !== 'supabase') {
                     LocalDB.write(STORAGE_KEYS.USERS, cache.users);
                 }
+                updateUsersSyncStatusUI();
+                return savedRecord;
             },
 
             async saveUsersBulk(list) {
+                const sanitizedList = list.map(sanitizeUserRow);
                 if (dbMode === 'supabase' && supabaseClient) {
+                    // Ambil data terbaru agar konflik username diselaraskan ke ID cloud yang sudah ada
+                    const { data: existingRows, error: fetchErr } = await supabaseClient.from('app_users').select('id, username');
+                    if (fetchErr) throw fetchErr;
+                    const cloudIdByUsername = Object.fromEntries((existingRows || []).map(u => [String(u.username || '').toLowerCase(), u.id]));
+                    const alignedRows = sanitizedList.map(u => {
+                        const cloudId = cloudIdByUsername[String(u.username || '').toLowerCase()];
+                        return (cloudId && cloudId !== u.id) ? { ...u, id: cloudId } : u;
+                    });
+                    const dedupedRows = Array.from(new Map(alignedRows.map(u => [String(u.username || '').toLowerCase(), u])).values());
                     const chunkSize = 100;
-                    for (let i = 0; i < list.length; i += chunkSize) {
-                        const { error } = await supabaseClient.from('app_users').upsert(list.slice(i, i + chunkSize), { onConflict: 'id' });
+                    for (let i = 0; i < dedupedRows.length; i += chunkSize) {
+                        const { error } = await supabaseClient.from('app_users').upsert(dedupedRows.slice(i, i + chunkSize), { onConflict: 'id' });
                         if (error) throw error;
                     }
+                    await this.syncUsers();
+                    return cache.users;
                 }
-                cache.users = list;
-                if (dbMode !== 'supabase') {
-                    LocalDB.write(STORAGE_KEYS.USERS, cache.users);
-                }
+                cache.users = sanitizedList;
+                LocalDB.write(STORAGE_KEYS.USERS, cache.users);
+                updateUsersSyncStatusUI();
+                return cache.users;
             },
 
             async deleteUser(id) {
                 if (dbMode === 'supabase' && supabaseClient) {
                     const { error } = await supabaseClient.from('app_users').delete().eq('id', id);
                     if (error) throw error;
+                    lastUsersSyncTime = getCurrentTimeString();
                 }
                 cache.users = cache.users.filter(u => u.id !== id);
                 if (dbMode !== 'supabase') {
                     LocalDB.write(STORAGE_KEYS.USERS, cache.users);
                 }
+                updateUsersSyncStatusUI();
             },
 
             async saveAttendance(attObj) {
@@ -2305,12 +2482,41 @@ NOTIFY pgrst, 'reload schema';
                 const { app_users, attendances, journals, settings, supervisor_map } = data;
                 const mergeById = (a, b) => Array.from(new Map([...a, ...b].map(x => [x.id, x])).values());
 
-                const nextUsers = mode === 'replace' ? app_users : mergeById(cache.users, app_users);
-                const nextAtt = mode === 'replace' ? attendances : mergeById(cache.attendances, attendances);
-                const nextJrn = mode === 'replace' ? journals : mergeById(cache.journals, journals);
-                const nextMap = supervisor_map
-                    ? (mode === 'replace' ? supervisor_map : { ...cache.supervisorMap, ...supervisor_map })
-                    : cache.supervisorMap;
+                const cleanIncomingUsers = (app_users || []).map(sanitizeUserRow);
+                let nextUsers = [];
+                let nextAtt = [];
+                let nextJrn = [];
+                let nextMap = cache.supervisorMap;
+
+                if (mode === 'replace') {
+                    nextUsers = cleanIncomingUsers;
+                    nextAtt = attendances;
+                    nextJrn = journals;
+                    nextMap = supervisor_map || {};
+                } else {
+                    // Selaraskan ID akun berdasarkan username agar tidak bentrok constraint UNIQUE di Supabase
+                    const currentIdByUsername = Object.fromEntries(cache.users.map(u => [String(u.username || '').toLowerCase(), u.id]));
+                    const idRemap = {};
+                    const alignedIncomingUsers = cleanIncomingUsers.map(u => {
+                        const existingId = currentIdByUsername[String(u.username || '').toLowerCase()];
+                        if (existingId && existingId !== u.id) {
+                            idRemap[u.id] = existingId;
+                            return { ...u, id: existingId };
+                        }
+                        return u;
+                    });
+                    const alignedAtt = attendances.map(a => idRemap[a.user_id] ? { ...a, user_id: idRemap[a.user_id] } : a);
+                    const alignedJrn = journals.map(j => idRemap[j.user_id] ? { ...j, user_id: idRemap[j.user_id] } : j);
+                    const alignedMap = {};
+                    Object.entries(supervisor_map || {}).forEach(([k, v]) => {
+                        alignedMap[idRemap[k] || k] = idRemap[v] || v;
+                    });
+
+                    nextUsers = mergeById(cache.users.map(sanitizeUserRow), alignedIncomingUsers);
+                    nextAtt = mergeById(cache.attendances, alignedAtt);
+                    nextJrn = mergeById(cache.journals, alignedJrn);
+                    nextMap = supervisor_map ? { ...cache.supervisorMap, ...alignedMap } : cache.supervisorMap;
+                }
 
                 if (dbMode === 'supabase' && supabaseClient) {
                     if (mode === 'replace') {
@@ -2344,6 +2550,9 @@ NOTIFY pgrst, 'reload schema';
 
                 if (settings) {
                     await this.saveSettings(settings);
+                }
+                if (dbMode === 'supabase') {
+                    await this.syncAll();
                 }
             }
         };
@@ -2470,6 +2679,7 @@ NOTIFY pgrst, 'reload schema';
                 clearInterval(liveHeartbeatInterval);
                 liveHeartbeatInterval = null;
             }
+            teardownSupabaseRealtime();
 
             localStorage.removeItem(STORAGE_KEYS.SESSION);
             currentUser = null;
@@ -2542,6 +2752,9 @@ NOTIFY pgrst, 'reload schema';
             populateSupabaseSettingsForm();
             renderSupervisorWelcomeInfo();
             refreshAllDashboardData();
+            if (dbMode === 'supabase' && supabaseClient && !supabaseRealtimeChannel) {
+                setupSupabaseRealtime();
+            }
             startLiveUserHeartbeat();
             window.scrollTo({ top: 0 });
         }
@@ -2551,10 +2764,16 @@ NOTIFY pgrst, 'reload schema';
             liveHeartbeatInterval = setInterval(async () => {
                 if (!currentUser) return;
                 await DataStore.pingLiveUser(currentUser, currentActiveTab);
-                if (currentUser.role === 'admin' && currentActiveTab === 'tab-monitoring') {
-                    if (dbMode === 'supabase') await DataStore.syncAll();
-                    renderLiveUsersPanel();
-                    renderLoginLogsPanel();
+                if (currentUser.role === 'admin' && dbMode === 'supabase') {
+                    if (currentActiveTab === 'tab-monitoring') {
+                        await DataStore.syncAll();
+                        renderLiveUsersPanel();
+                        renderLoginLogsPanel();
+                    } else if (currentActiveTab === 'tab-users') {
+                        await DataStore.syncUsers();
+                        renderUserTable();
+                        updateOverviewStats();
+                    }
                 }
             }, 30000);
         }
@@ -2597,7 +2816,7 @@ NOTIFY pgrst, 'reload schema';
                 }
             } catch (err) {
                 console.error(err);
-                showToast('Gagal menyimpan kata sandi baru.', 'error');
+                showToast(formatSupabaseError(err, 'app_users'), 'error');
             }
         }
 
@@ -3358,6 +3577,7 @@ NOTIFY pgrst, 'reload schema';
                     return `<tr class="hover:bg-blue-50/70 transition"><td class="p-3 font-mono font-bold text-[#005aab]">${escapeHtml(u.username)}</td><td class="p-3"><div class="font-bold text-slate-900">${escapeHtml(u.name)}</div>${u.role === 'siswa' ? `<div class="text-[10px] text-slate-600 mt-0.5">Pembimbing: <span class="${sup ? 'text-emerald-700 font-bold' : 'text-amber-700 font-semibold'}">${sup ? escapeHtml(sup.name) : 'Belum ditentukan'}</span></div>` : ''}</td><td class="p-3"><span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${badge}">${escapeHtml(u.role)}</span></td><td class="p-3 text-slate-700">${escapeHtml(u.dept || '-')}</td><td class="p-3 text-right whitespace-nowrap space-x-1"><button type="button" onclick="openEditUserModal('${escapeHtml(u.id)}')" class="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#005aab] border border-blue-200" title="Edit Akun"><i class="fa-solid fa-pen"></i></button>${u.id !== currentUser.id ? `<button type="button" onclick="deleteUserAccount('${escapeHtml(u.id)}')" class="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 border border-red-200" title="Hapus Akun"><i class="fa-solid fa-trash"></i></button>` : ''}</td></tr>`;
                 }).join('');
 
+            updateUsersSyncStatusUI();
             populateSupervisorAssignmentPanel();
         }
 
@@ -3410,36 +3630,40 @@ NOTIFY pgrst, 'reload schema';
             const passwordRaw = document.getElementById('user-manage-password').value;
             const supervisorId = document.getElementById('user-manage-supervisor').value;
 
-            if (cache.users.some(u => u.username.toLowerCase() === username.toLowerCase() && u.id !== id)) {
-                showToast('Username / NISN / NIP sudah digunakan akun lain.', 'error');
-                return;
-            }
-
-            if (!id && passwordRaw.length < 4) {
-                showToast('Kata sandi akun baru minimal 4 karakter.', 'warning');
-                return;
-            }
-
             try {
+                if (dbMode === 'supabase') {
+                    await DataStore.syncUsers();
+                }
+
+                if (cache.users.some(u => u.username.toLowerCase() === username.toLowerCase() && u.id !== id)) {
+                    showToast('Username / NISN / NIP sudah digunakan akun lain.', 'error');
+                    return;
+                }
+
+                if (!id && passwordRaw.length < 4) {
+                    showToast('Kata sandi akun baru minimal 4 karakter.', 'warning');
+                    return;
+                }
+
                 const existing = id ? cache.users.find(u => u.id === id) : null;
                 const finalPassword = passwordRaw.trim()
                     ? await hashPassword(passwordRaw.trim())
                     : (existing ? existing.password : await hashPassword('123456'));
 
                 const savedId = id || generateUUID();
-                await DataStore.saveUser({ id: savedId, username, name, role, dept, password: finalPassword });
+                const savedUser = await DataStore.saveUser({ id: savedId, username, name, role, dept, password: finalPassword });
 
                 const nextMap = { ...cache.supervisorMap };
-                if (role === 'siswa' && supervisorId) nextMap[savedId] = supervisorId;
-                else delete nextMap[savedId];
+                if (role === 'siswa' && supervisorId) nextMap[savedUser.id] = supervisorId;
+                else delete nextMap[savedUser.id];
                 await DataStore.saveSupervisorMap(nextMap);
 
                 closeModal('modal-user');
                 refreshAllDashboardData();
-                showToast(`Akun ${name} berhasil disimpan.`, 'success');
+                showToast(`Akun ${savedUser.name} berhasil disimpan${dbMode === 'supabase' ? ' ke Supabase' : ''}.`, 'success');
             } catch (err) {
                 console.error(err);
-                showToast('Gagal menyimpan akun pengguna.', 'error');
+                showToast(formatSupabaseError(err, 'app_users'), 'error');
             }
         }
 
@@ -3456,7 +3680,7 @@ NOTIFY pgrst, 'reload schema';
                 showToast('Akun pengguna berhasil dihapus.', 'success');
             } catch (err) {
                 console.error(err);
-                showToast('Gagal menghapus akun pengguna.', 'error');
+                showToast(formatSupabaseError(err, 'app_users'), 'error');
             }
         }
 
@@ -3502,195 +3726,87 @@ NOTIFY pgrst, 'reload schema';
         async function handleSaveSupervisorAssignments() {
             const guruId = document.getElementById('assign-guru-select')?.value;
             if (!guruId) { showToast('Pilih Guru Pembimbing terlebih dahulu.', 'warning'); return; }
-            const nextMap = { ...cache.supervisorMap };
-            document.querySelectorAll('.assign-student-checkbox').forEach(cb => {
-                if (cb.checked) nextMap[cb.value] = guruId;
-                else if (nextMap[cb.value] === guruId) delete nextMap[cb.value];
-            });
-            await DataStore.saveSupervisorMap(nextMap);
-            refreshAllDashboardData();
-            showToast('Penentuan siswa bimbingan berhasil disimpan.', 'success');
+            try {
+                const nextMap = { ...cache.supervisorMap };
+                document.querySelectorAll('.assign-student-checkbox').forEach(cb => {
+                    if (cb.checked) nextMap[cb.value] = guruId;
+                    else if (nextMap[cb.value] === guruId) delete nextMap[cb.value];
+                });
+                await DataStore.saveSupervisorMap(nextMap);
+                refreshAllDashboardData();
+                showToast('Penentuan siswa bimbingan berhasil disimpan.', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast(formatSupabaseError(err, 'app_settings'), 'error');
+            }
         }
 
         async function unassignStudentFromSupervisor(siswaId) {
-            const nextMap = { ...cache.supervisorMap };
-            delete nextMap[siswaId];
-            await DataStore.saveSupervisorMap(nextMap);
-            refreshAllDashboardData();
-            showToast('Siswa dilepas dari daftar bimbingan.', 'info');
-        }
-
-        function renderSupervisorMappingSummary() {
-            const gurus = cache.users.filter(u => u.role === 'guru');
-            const siswas = cache.users.filter(u => u.role === 'siswa');
-            document.getElementById('unassigned-student-badge').textContent = `${siswas.filter(s => !cache.supervisorMap[s.id]).length} Belum Dibimbing`;
-            document.getElementById('supervisor-mapping-summary').innerHTML = gurus.length === 0
-                ? `<div class="p-4 text-center text-xs text-slate-500">Belum ada akun Guru Pembimbing terdaftar.</div>`
-                : gurus.map(g => {
-                    const mentored = siswas.filter(s => cache.supervisorMap[s.id] === g.id);
-                    return `<div class="p-3 rounded-xl bg-white border border-blue-200 space-y-2"><div class="flex items-center justify-between gap-2"><div class="font-bold text-xs text-emerald-700 truncate">${escapeHtml(g.name)}</div><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 shrink-0">${mentored.length} Siswa</span></div>${mentored.length === 0 ? `<div class="text-[11px] text-slate-500">Belum ada siswa bimbingan.</div>` : `<div class="flex flex-wrap gap-1.5">${mentored.map(s => `<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[11px] text-slate-800 font-medium"><span>${escapeHtml(s.name)}</span><button type="button" onclick="unassignStudentFromSupervisor('${escapeHtml(s.id)}')" class="text-slate-400 hover:text-red-600"><i class="fa-solid fa-xmark"></i></button></span>`).join('')}</div>`}</div>`;
-                }).join('');
-        }
-
-        // Parser baris CSV sesuai RFC 4180 (aman terhadap koma di dalam tanda kutip)
-        function parseCsvLine(line, delimiter = ',') {
-            const cols = [];
-            let cur = '';
-            let inQuotes = false;
-            for (let i = 0; i < line.length; i++) {
-                const ch = line[i];
-                if (ch === '"') {
-                    if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
-                    else inQuotes = !inQuotes;
-                } else if (ch === delimiter && !inQuotes) {
-                    cols.push(cur.trim());
-                    cur = '';
-                } else {
-                    cur += ch;
-                }
-            }
-            cols.push(cur.trim());
-            return cols;
-        }
-
-        function downloadUserCSVTemplate() {
-            const sample = [
-                'username,name,role,dept,password,supervisor_username',
-                '198501012010011001,"Budi Santoso, S.Pd.",guru,Teknik Komputer & Jaringan,guru123,',
-                '22001,Ahmad Fauzi,siswa,XII TKJ 1,siswa123,198501012010011001'
-            ].join('\n');
-            triggerDownload(sample + '\n', 'Template_Akun_PKL_SMKN9.csv', 'text/csv;charset=utf-8;');
-            showToast('Template CSV berhasil diunduh.', 'success');
-        }
-
-        function exportUsersCSV() {
-            const userById = Object.fromEntries(cache.users.map(u => [u.id, u]));
-            const rows = cache.users.map(u => [
-                u.username, u.name, u.role, u.dept || '', u.password,
-                u.role === 'siswa' && cache.supervisorMap[u.id] ? (userById[cache.supervisorMap[u.id]]?.username || '') : ''
-            ].map(sanitizeCsvCell).join(','));
-            triggerDownload(['username,name,role,dept,password,supervisor_username', ...rows].join('\n'), `Data_Akun_PKL_${getTodayDateString()}.csv`, 'text/csv;charset=utf-8;');
-            showToast('Data akun berhasil diekspor ke CSV.', 'success');
-        }
-
-        function handleImportUsersCSV(event) {
-            const file = event.target.files?.[0];
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = async (e) => {
-                try {
-                    const lines = (e.target.result || '').replace(/^\uFEFF/, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-                    if (lines.length < 2) { showToast('File CSV kosong atau tidak memiliki baris data.', 'error'); return; }
-                    const delim = lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
-                    const users = [...cache.users];
-                    const nextMap = { ...cache.supervisorMap };
-                    const pendingLinks = [];
-                    let count = 0;
-
-                    for (let i = 1; i < lines.length; i++) {
-                        const c = parseCsvLine(lines[i], delim);
-                        if (!c[0] || !c[1]) continue;
-                        const username = c[0];
-                        const name = c[1];
-                        const role = ['admin', 'guru', 'siswa'].includes((c[2] || '').toLowerCase()) ? c[2].toLowerCase() : 'siswa';
-                        const dept = c[3] || '';
-                        const rawPass = c[4] || '';
-                        const supUsername = c[5] || '';
-
-                        let userObj = users.find(u => u.username.toLowerCase() === username.toLowerCase());
-                        if (userObj) {
-                            userObj.name = name;
-                            userObj.role = role;
-                            userObj.dept = dept;
-                            if (rawPass) userObj.password = await hashPassword(rawPass);
-                        } else {
-                            userObj = {
-                                id: generateUUID(),
-                                username, name, role, dept,
-                                password: await hashPassword(rawPass || '123456')
-                            };
-                            users.push(userObj);
-                        }
-                        if (role === 'siswa' && supUsername) {
-                            pendingLinks.push({ siswaId: userObj.id, supUsername });
-                        }
-                        count++;
-                    }
-
-                    // Hubungkan siswa ke guru pembimbing berdasarkan kolom supervisor_username
-                    pendingLinks.forEach(link => {
-                        const guru = users.find(u => u.role === 'guru' && u.username.toLowerCase() === link.supUsername.toLowerCase());
-                        if (guru) nextMap[link.siswaId] = guru.id;
-                    });
-
-                    await DataStore.saveUsersBulk(users);
-                    await DataStore.saveSupervisorMap(nextMap);
-                    refreshAllDashboardData();
-                    showToast(`Berhasil mengimpor ${count} akun dari CSV.`, 'success');
-                } catch (err) {
-                    console.error('CSV Import error:', err);
-                    showToast('Gagal mengimpor file CSV. Pastikan format sesuai template.', 'error');
-                } finally {
-                    event.target.value = '';
-                }
-            };
-            reader.readAsText(file);
-        }
-
-        // =================================================================
-        // 10. LIVE USER, LOG LOGIN, BACKUP & PENGATURAN (ADMIN)
-        // =================================================================
-        async function refreshLiveAndLogs(showNotif = false) {
-            if (currentUser?.role !== 'admin') return;
-            await DataStore.pingLiveUser(currentUser, currentActiveTab);
-            if (dbMode === 'supabase') await DataStore.syncAll();
-            renderLiveUsersPanel();
-            renderLoginLogsPanel();
-            if (showNotif) showToast('Live User & Log Login diperbarui.', 'info');
-        }
-
-        function renderLiveUsersPanel() {
-            const listEl = document.getElementById('live-users-list');
-            const badgeEl = document.getElementById('live-user-count-badge');
-            if (!listEl) return;
-            const visible = DataStore.getActiveLiveUsers();
-            badgeEl.textContent = `${visible.length} Online`;
-            listEl.innerHTML = visible.length === 0
-                ? `<div class="p-4 text-center text-xs text-slate-500">Belum ada pengguna aktif.</div>`
-                : visible.map(u => {
-                    const isSelf = u.user_id === currentUser?.id;
-                    const roleCls = u.role === 'admin' ? 'bg-blue-100 text-[#005aab] border-blue-200' : u.role === 'guru' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-amber-100 text-amber-800 border-amber-200';
-                    return `<div class="p-3 rounded-2xl bg-white border border-blue-200 flex items-center justify-between gap-2.5"><div class="flex items-center space-x-2.5 min-w-0"><div class="w-8 h-8 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-center text-xs font-extrabold text-[#005aab] shrink-0 relative">${escapeHtml((u.name || 'U').charAt(0).toUpperCase())}<span class="w-2 h-2 rounded-full bg-emerald-500 absolute -bottom-0.5 -right-0.5 ring-2 ring-white"></span></div><div class="min-w-0"><div class="flex items-center gap-1.5"><span class="text-xs font-bold text-slate-900 truncate">${escapeHtml(u.name)}</span>${isSelf ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-[#005aab] text-white">Anda</span>` : ''}</div><div class="text-[11px] text-slate-600 truncate mt-0.5"><span class="px-1.5 py-0.2 rounded text-[9px] uppercase font-bold border ${roleCls} mr-1">${escapeHtml(u.role)}</span>${escapeHtml(u.dept || u.username)}</div><div class="text-[10px] text-slate-500 truncate mt-0.5">${escapeHtml(u.device || 'Web')} • Masuk <span class="font-mono">${escapeHtml(u.login_time || '-')}</span></div></div></div><div class="text-right shrink-0"><div class="text-[11px] font-bold text-emerald-600">${formatRelativeSeen(u.last_seen)}</div><div class="text-[10px] text-slate-500 mt-0.5">${escapeHtml(getTabFriendlyLabel(u.active_tab))}</div></div></div>`;
-                }).join('');
-        }
-
-        function renderLoginLogsPanel() {
-            const listEl = document.getElementById('login-logs-list');
-            if (!listEl) return;
-            const roleF = document.getElementById('log-login-role-filter')?.value || 'all';
-            const actF = document.getElementById('log-login-filter')?.value || 'all';
-            let logs = cache.loginLogs;
-            if (roleF !== 'all') logs = logs.filter(l => l.role === roleF);
-            if (actF !== 'all') logs = logs.filter(l => l.action === actF);
-            document.getElementById('login-log-count-badge').textContent = `${logs.length} Log`;
-            listEl.innerHTML = logs.length === 0
-                ? `<div class="p-4 text-center text-xs text-slate-500">Belum ada riwayat login sesuai filter.</div>`
-                : logs.slice(0, 80).map(l => {
-                    const cls = l.action === 'LOGIN' ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-rose-100 text-rose-800 border-rose-200';
-                    return `<div class="p-2.5 sm:p-3 rounded-2xl bg-white border border-blue-200 flex items-center justify-between gap-2"><div class="min-w-0"><div class="flex items-center gap-1.5 flex-wrap"><span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold border ${cls}">${escapeHtml(l.action)}</span><span class="text-xs font-bold text-slate-900 truncate">${escapeHtml(l.name)}</span><span class="text-[10px] text-slate-500 uppercase font-semibold">(${escapeHtml(l.role)})</span></div><div class="text-[10px] text-slate-600 truncate mt-1">ID: <span class="font-mono font-bold text-slate-800">${escapeHtml(l.username)}</span> • ${escapeHtml(l.device || 'Web')}</div></div><div class="text-right shrink-0"><div class="text-[11px] font-mono font-bold text-[#005aab]">${escapeHtml(l.time)}</div><div class="text-[10px] text-slate-500">${escapeHtml(l.date)}</div></div></div>`;
-                }).join('');
-        }
-
-        async function handleClearLoginLogs() {
-            if (!await showCustomConfirm('Bersihkan Log Login?', 'Seluruh riwayat aktivitas login dan logout akan dihapus permanen.')) return;
             try {
-                await DataStore.clearLoginLogs();
-                renderLoginLogsPanel();
-                showToast('Log aktivitas login berhasil dibersihkan.', 'success');
+                const nextMap = { ...cache.supervisorMap };
+                delete nextMap[siswaId];
+                await DataStore.saveSupervisorMap(nextMap);
+                refreshAllDashboardData();
+                showToast('Siswa dilepas dari daftar bimbingan.', 'info');
             } catch (err) {
                 console.error(err);
-                showToast(formatSupabaseError(err, 'login_logs'), 'error');
+                showToast(formatSupabaseError(err, 'app_settings'), 'error');
             }
+        }
+
+        // Menampilkan ringkasan pemetaan Guru Pembimbing & daftar siswa bimbingan
+        function renderSupervisorMappingSummary() {
+            const container = document.getElementById('supervisor-mapping-summary');
+            const unassignedBadge = document.getElementById('unassigned-student-badge');
+            if (!container || !unassignedBadge) return;
+
+            const gurus = cache.users.filter(u => u.role === 'guru');
+            const guruIds = new Set(gurus.map(g => g.id));
+            const siswas = cache.users.filter(u => u.role === 'siswa');
+            const unassigned = siswas.filter(s => !cache.supervisorMap[s.id] || !guruIds.has(cache.supervisorMap[s.id]));
+
+            unassignedBadge.textContent = `${unassigned.length} Belum Dibimbing`;
+            unassignedBadge.className = unassigned.length > 0
+                ? 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0'
+                : 'px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0';
+
+            if (gurus.length === 0) {
+                container.innerHTML = `<div class="p-4 text-center text-xs text-slate-500 bg-white rounded-xl border border-blue-200">Belum ada akun Guru Pembimbing. Tambahkan akun dengan role <strong>Guru</strong> terlebih dahulu.</div>`;
+                return;
+            }
+
+            const guruCards = gurus.map(g => {
+                const mentored = siswas.filter(s => cache.supervisorMap[s.id] === g.id);
+                return `
+                    <div class="p-3 rounded-xl bg-white border border-blue-200 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="font-bold text-slate-900 text-xs truncate">${escapeHtml(g.name)}</div>
+                                <div class="text-[10px] text-slate-500 truncate">${escapeHtml(g.username)}${g.dept ? ` • ${escapeHtml(g.dept)}` : ''}</div>
+                            </div>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">${mentored.length} Siswa</span>
+                        </div>
+                        ${mentored.length === 0
+                            ? `<div class="text-[11px] text-slate-400 italic">Belum ada siswa bimbingan.</div>`
+                            : `<div class="flex flex-wrap gap-1.5">${mentored.map(s => `
+                                <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-blue-50 border border-blue-200 text-[10.5px] text-slate-800 font-semibold">
+                                    <span>${escapeHtml(s.name)}</span>
+                                    <button type="button" onclick="unassignStudentFromSupervisor('${escapeHtml(s.id)}')" class="text-rose-500 hover:text-rose-700" title="Lepas dari pembimbing">
+                                        <i class="fa-solid fa-xmark"></i>
+                                    </button>
+                                </span>`).join('')}</div>`}
+                    </div>`;
+            }).join('');
+
+            const unassignedCard = unassigned.length > 0 ? `
+                <div class="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-1.5">
+                    <div class="text-[11px] font-extrabold text-amber-900">Siswa Belum Memiliki Pembimbing (${unassigned.length})</div>
+                    <div class="flex flex-wrap gap-1.5">
+                        ${unassigned.map(s => `<span class="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[10.5px] text-amber-900 font-medium">${escapeHtml(s.name)}</span>`).join('')}
+                    </div>
+                </div>` : '';
+
+            container.innerHTML = guruCards + unassignedCard;
         }
 
         async function handleSaveSettings(event) {
@@ -3732,62 +3848,411 @@ NOTIFY pgrst, 'reload schema';
             ta.setSelectionRange(0, 99999);
             try {
                 const ok = document.execCommand('copy');
-                if (ok) showToast('Skema SQL Supabase berhasil disalin ke clipboard.', 'success');
-                else showToast('Silakan tekan Ctrl+C / Cmd+C untuk menyalin teks SQL yang terpilih.', 'info');
-            } catch {
-                showToast('Silakan tekan Ctrl+C / Cmd+C untuk menyalin teks SQL.', 'info');
+                if (ok) {
+                    showToast('Skema SQL Supabase berhasil disalin ke clipboard.', 'success');
+                } else {
+                    showToast('Gagal menyalin otomatis. Tekan Ctrl+C setelah teks terpilih.', 'warning');
+                }
+            } catch (err) {
+                console.warn('Copy SQL gagal:', err);
+                showToast('Gagal menyalin otomatis. Silakan salin manual (Ctrl+C).', 'warning');
+            }
+        }
+
+        // Unduh template CSV akun pengguna
+        function downloadUserCSVTemplate() {
+            const rows = [
+                'username,name,role,dept,password,pembimbing_username',
+                '198501012010011001,Budi Santoso,guru,TKJ,Guru12345,',
+                '0071234567,Siti Aminah,siswa,XII TKJ 1,Siswa12345,198501012010011001'
+            ];
+            triggerDownload(rows.join('\n'), 'Template_Akun_PKL_SMKN9.csv', 'text/csv;charset=utf-8;');
+            showToast('Template CSV akun berhasil diunduh.', 'success');
+        }
+
+        // Ekspor seluruh daftar akun ke CSV (kolom password dikosongkan demi keamanan)
+        function exportUsersCSV() {
+            const userById = Object.fromEntries(cache.users.map(u => [u.id, u]));
+            const header = 'username,name,role,dept,password,pembimbing_username';
+            const rows = cache.users.map(u => {
+                const sup = u.role === 'siswa' && cache.supervisorMap[u.id] ? userById[cache.supervisorMap[u.id]] : null;
+                return [
+                    u.username || '',
+                    u.name || '',
+                    u.role || 'siswa',
+                    u.dept || '',
+                    '',
+                    sup ? sup.username : ''
+                ].map(sanitizeCsvCell).join(',');
+            });
+            triggerDownload([header, ...rows].join('\n'), `Daftar_Akun_PKL_SMKN9_${getTodayDateString()}.csv`, 'text/csv;charset=utf-8;');
+            showToast(`Berhasil mengekspor ${cache.users.length} akun ke CSV.`, 'success');
+        }
+
+        // Parser baris CSV RFC 4180 (mendukung tanda kutip ganda & delimiter , atau ;)
+        function parseCsvLine(line, delimiter = ',') {
+            const result = [];
+            let current = '';
+            let inQuotes = false;
+            for (let i = 0; i < line.length; i++) {
+                const ch = line[i];
+                if (inQuotes) {
+                    if (ch === '"' && line[i + 1] === '"') {
+                        current += '"';
+                        i++;
+                    } else if (ch === '"') {
+                        inQuotes = false;
+                    } else {
+                        current += ch;
+                    }
+                } else {
+                    if (ch === '"') {
+                        inQuotes = true;
+                    } else if (ch === delimiter) {
+                        result.push(current.trim());
+                        current = '';
+                    } else {
+                        current += ch;
+                    }
+                }
+            }
+            result.push(current.trim());
+            return result;
+        }
+
+        // Impor akun pengguna dari berkas CSV dan sinkronkan ke Supabase
+        function handleImportUsersCSV(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                try {
+                    const lines = (e.target.result || '').replace(/^\uFEFF/, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+                    if (lines.length < 2) { showToast('File CSV kosong atau tidak memiliki baris data.', 'error'); return; }
+                    if (dbMode === 'supabase') await DataStore.syncUsers();
+                    const delim = lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
+                    const users = [...cache.users];
+                    const nextMap = { ...cache.supervisorMap };
+                    const pendingLinks = [];
+                    let count = 0;
+
+                    for (let i = 1; i < lines.length; i++) {
+                        const c = parseCsvLine(lines[i], delim);
+                        if (!c[0] || !c[1]) continue;
+                        const username = c[0];
+                        const name = c[1];
+                        const role = ['admin', 'guru', 'siswa'].includes((c[2] || '').toLowerCase()) ? c[2].toLowerCase() : 'siswa';
+                        const dept = c[3] || '';
+                        const rawPass = c[4] || '';
+                        const supUsername = c[5] || '';
+
+                        let userObj = users.find(u => String(u.username || '').toLowerCase() === username.toLowerCase());
+                        if (userObj) {
+                            userObj.name = name;
+                            userObj.role = role;
+                            userObj.dept = dept;
+                            if (rawPass) userObj.password = await hashPassword(rawPass);
+                        } else {
+                            userObj = {
+                                id: generateUUID(),
+                                username, name, role, dept,
+                                password: await hashPassword(rawPass || '123456')
+                            };
+                            users.push(userObj);
+                        }
+                        if (role === 'siswa' && supUsername) {
+                            pendingLinks.push({ siswaUsername: username, supUsername });
+                        }
+                        count++;
+                    }
+
+                    const syncedUsers = await DataStore.saveUsersBulk(users);
+
+                    // Hubungkan siswa ke guru pembimbing memakai ID final hasil sinkronisasi Supabase
+                    pendingLinks.forEach(link => {
+                        const siswa = syncedUsers.find(u => u.role === 'siswa' && String(u.username || '').toLowerCase() === link.siswaUsername.toLowerCase());
+                        const guru = syncedUsers.find(u => u.role === 'guru' && String(u.username || '').toLowerCase() === link.supUsername.toLowerCase());
+                        if (siswa && guru) nextMap[siswa.id] = guru.id;
+                    });
+
+                    await DataStore.saveSupervisorMap(nextMap);
+                    refreshAllDashboardData();
+                    showToast(`Berhasil mengimpor & menyinkronkan ${count} akun dari CSV.`, 'success');
+                } catch (err) {
+                    console.error('CSV Import error:', err);
+                    showToast(formatSupabaseError(err, 'app_users'), 'error');
+                } finally {
+                    event.target.value = '';
+                }
+            };
+            reader.onerror = () => {
+                showToast('Gagal membaca berkas CSV.', 'error');
+                event.target.value = '';
+            };
+            reader.readAsText(file, 'UTF-8');
+        }
+
+        // =================================================================
+        // 9B. MONITORING LIVE USER & LOG AKTIVITAS LOGIN (ADMIN)
+        // =================================================================
+        function renderLiveUsersPanel() {
+            const container = document.getElementById('live-users-list');
+            const badge = document.getElementById('live-user-count-badge');
+            if (!container || !badge) return;
+
+            const active = DataStore.getActiveLiveUsers();
+            badge.textContent = `${active.length} Online`;
+
+            if (active.length === 0) {
+                container.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-white rounded-xl border border-blue-200">Tidak ada pengguna aktif saat ini.</div>`;
+                return;
+            }
+
+            container.innerHTML = active.map(u => {
+                const roleBadge = u.role === 'admin'
+                    ? 'bg-blue-100 text-[#005aab] border-blue-200'
+                    : u.role === 'guru'
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                        : 'bg-amber-100 text-amber-800 border-amber-200';
+                return `
+                    <div class="p-3 rounded-xl bg-white border border-blue-200 flex items-start justify-between gap-2.5 text-xs">
+                        <div class="min-w-0 space-y-0.5">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                                <span class="font-bold text-slate-900 truncate">${escapeHtml(u.name || u.username)}</span>
+                                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${roleBadge}">${escapeHtml(u.role || 'siswa')}</span>
+                            </div>
+                            <div class="text-[11px] text-slate-500 truncate">${escapeHtml(u.username || '-')}${u.dept ? ` • ${escapeHtml(u.dept)}` : ''}</div>
+                            <div class="text-[10.5px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5">
+                                <span><i class="fa-solid fa-window-maximize text-[#005aab] mr-1"></i>${escapeHtml(getTabFriendlyLabel(u.active_tab))}</span>
+                                <span><i class="fa-solid fa-mobile-screen text-slate-400 mr-1"></i>${escapeHtml(u.device || 'Web Browser')}</span>
+                            </div>
+                        </div>
+                        <div class="text-right shrink-0">
+                            <div class="text-[10.5px] font-bold text-emerald-700">${escapeHtml(formatRelativeSeen(u.last_seen))}</div>
+                            <div class="text-[10px] font-mono text-slate-400">Masuk: ${escapeHtml(u.login_time || '-')}</div>
+                        </div>
+                    </div>`;
+            }).join('');
+        }
+
+        function renderLoginLogsPanel() {
+            const container = document.getElementById('login-logs-list');
+            const badge = document.getElementById('login-log-count-badge');
+            if (!container || !badge) return;
+
+            const roleFilter = document.getElementById('log-login-role-filter')?.value || 'all';
+            const actionFilter = document.getElementById('log-login-filter')?.value || 'all';
+
+            const filtered = cache.loginLogs.filter(log => {
+                if (roleFilter !== 'all' && log.role !== roleFilter) return false;
+                if (actionFilter !== 'all' && log.action !== actionFilter) return false;
+                return true;
+            });
+
+            badge.textContent = `${filtered.length} Log`;
+
+            if (filtered.length === 0) {
+                container.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-white rounded-xl border border-blue-200">Belum ada riwayat aktivitas login sesuai filter.</div>`;
+                return;
+            }
+
+            container.innerHTML = filtered.map(log => {
+                const isLogin = log.action === 'LOGIN';
+                const actionBadge = isLogin
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : 'bg-rose-100 text-rose-800 border-rose-200';
+                return `
+                    <div class="p-2.5 sm:p-3 rounded-xl bg-white border border-blue-200 flex items-start justify-between gap-2 text-xs">
+                        <div class="min-w-0 space-y-0.5">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase border ${actionBadge}">${escapeHtml(log.action || 'LOGIN')}</span>
+                                <span class="font-bold text-slate-900 truncate">${escapeHtml(log.name || log.username)}</span>
+                                <span class="text-[10px] uppercase font-semibold text-slate-500">(${escapeHtml(log.role || '-')})</span>
+                            </div>
+                            <div class="text-[10.5px] text-slate-500 truncate">${escapeHtml(log.username || '-')} • ${escapeHtml(log.device || 'Web Browser')}</div>
+                        </div>
+                        <div class="text-right font-mono text-[10.5px] text-slate-600 shrink-0">
+                            <div>${escapeHtml(log.date || '-')}</div>
+                            <div class="font-bold text-[#005aab]">${escapeHtml(log.time || '-')}</div>
+                        </div>
+                    </div>`;
+            }).join('');
+        }
+
+        async function refreshLiveAndLogs(showNotif = false) {
+            try {
+                if (dbMode === 'supabase') {
+                    await DataStore.syncAll();
+                } else {
+                    cache.liveUsers = LocalDB.read(STORAGE_KEYS.LIVE_USERS, []);
+                    cache.loginLogs = LocalDB.read(STORAGE_KEYS.LOGIN_LOGS, []);
+                }
+                renderLiveUsersPanel();
+                renderLoginLogsPanel();
+                if (showNotif) showToast('Data Live User & Log Login berhasil diperbarui.', 'success');
+            } catch (err) {
+                console.error('refreshLiveAndLogs error:', err);
+                if (showNotif) showToast('Gagal memperbarui data monitoring.', 'error');
+            }
+        }
+
+        async function handleClearLoginLogs() {
+            if (!await showCustomConfirm('Bersihkan Log Login?', 'Seluruh riwayat aktivitas login dan logout akan dihapus permanen.')) return;
+            try {
+                await DataStore.clearLoginLogs();
+                renderLoginLogsPanel();
+                showToast('Log aktivitas login berhasil dibersihkan.', 'success');
+            } catch (err) {
+                console.error('handleClearLoginLogs error:', err);
+                showToast(formatSupabaseError(err, 'login_logs'), 'error');
             }
         }
 
         // =================================================================
-        // 10B. KONFIGURASI, DIAGNOSA & MIGRASI SUPABASE CLOUD
+        // 10. KONFIGURASI, VALIDASI & DIAGNOSA SUPABASE CLOUD
         // =================================================================
-        function normalizeSupabaseUrl(rawUrl) {
-            return String(rawUrl || '').trim().replace(/\/+$/, '');
+        function normalizeSupabaseUrl(url) {
+            return String(url || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1.*$/i, '');
         }
 
         function getEffectiveSupabaseConfig() {
             const uiCfg = LocalDB.read(STORAGE_KEYS.SUPABASE_CONFIG, null);
-            if (uiCfg && (uiCfg.url || uiCfg.key)) {
+            if (uiCfg && (String(uiCfg.url || '').trim() || String(uiCfg.key || '').trim())) {
                 return {
                     url: normalizeSupabaseUrl(uiCfg.url),
                     key: String(uiCfg.key || '').trim(),
                     source: 'ui'
                 };
             }
-            const fileUrl = normalizeSupabaseUrl(APP_CONFIG.SUPABASE_URL);
-            const fileKey = String(APP_CONFIG.SUPABASE_ANON_KEY || '').trim();
-            if (fileUrl || fileKey) {
-                return { url: fileUrl, key: fileKey, source: 'config' };
+            const cfgUrl = normalizeSupabaseUrl(APP_CONFIG.SUPABASE_URL);
+            const cfgKey = String(APP_CONFIG.SUPABASE_ANON_KEY || '').trim();
+            if (cfgUrl || cfgKey) {
+                return { url: cfgUrl, key: cfgKey, source: 'config' };
             }
             return { url: '', key: '', source: 'none' };
+        }
+
+        function updateLoginDbErrorBanner() {
+            const box = document.getElementById('login-db-error-box');
+            const txt = document.getElementById('login-db-error-text');
+            if (!box || !txt) return;
+            const cfg = getEffectiveSupabaseConfig();
+            const shouldShow = Boolean(lastSupabaseError && (cfg.url || cfg.key) && (dbMode !== 'supabase' || !isUsersTableSynced));
+            if (shouldShow) {
+                txt.textContent = lastSupabaseError;
+                box.classList.remove('hidden');
+            } else {
+                box.classList.add('hidden');
+            }
+        }
+
+        function formatSupabaseError(err, tableName = '') {
+            const prefix = tableName ? `[${tableName}] ` : '';
+            if (!err) return `${prefix}Terjadi kesalahan koneksi Supabase.`;
+            const rawMsg = typeof err === 'string'
+                ? err
+                : (err.message || err.error_description || err.details || err.hint || 'Kesalahan tidak diketahui');
+            const code = typeof err === 'object' && err.code ? err.code : '';
+
+            if (code === '42P01' || code === 'PGRST205' || /relation .* does not exist|could not find the table/i.test(rawMsg)) {
+                return `${prefix}Tabel belum dibuat atau cache skema belum dimuat. Jalankan Skema SQL di SQL Editor Supabase.`;
+            }
+            if (code === '42501' || /permission denied|row-level security/i.test(rawMsg)) {
+                return `${prefix}Izin akses ditolak (RLS/GRANT). Jalankan ulang Skema SQL lengkap di SQL Editor Supabase.`;
+            }
+            if (code === '23505') {
+                return `${prefix}Data duplikat (username atau ID sudah terdaftar di Supabase).`;
+            }
+            if (code === 'PGRST301' || /invalid api key|jwt/i.test(rawMsg)) {
+                return `${prefix}API Key tidak valid atau kedaluwarsa. Periksa Anon / Publishable Key Anda.`;
+            }
+            if (/failed to fetch|networkerror|load failed/i.test(rawMsg)) {
+                return `${prefix}Gagal menjangkau server Supabase. Periksa Project URL dan koneksi internet.`;
+            }
+            return `${prefix}${rawMsg}${code ? ` (Kode: ${code})` : ''}`;
+        }
+
+        async function diagnoseSupabaseTables(client, testWrite = false) {
+            const results = [];
+            for (const tbl of SUPABASE_TABLES) {
+                try {
+                    const { error } = await client.from(tbl.name).select(tbl.pk).limit(1);
+                    if (error) {
+                        results.push({ table: tbl.name, ok: false, errorMsg: formatSupabaseError(error, tbl.name) });
+                    } else {
+                        results.push({ table: tbl.name, ok: true, errorMsg: '' });
+                    }
+                } catch (err) {
+                    results.push({ table: tbl.name, ok: false, errorMsg: formatSupabaseError(err, tbl.name) });
+                }
+            }
+
+            if (testWrite && results.find(r => r.table === 'app_settings' && r.ok)) {
+                const probeKey = '__diag_probe__';
+                try {
+                    const { error: upErr } = await client.from('app_settings').upsert({
+                        key: probeKey,
+                        value: { ok: true, ts: new Date().toISOString() },
+                        updated_at: new Date().toISOString()
+                    }, { onConflict: 'key' });
+                    if (upErr) throw upErr;
+                    await client.from('app_settings').delete().eq('key', probeKey);
+                    results.push({ table: 'izin_tulis (RLS)', ok: true, errorMsg: '' });
+                } catch (err) {
+                    results.push({ table: 'izin_tulis (RLS)', ok: false, errorMsg: formatSupabaseError(err, 'izin_tulis (RLS)') });
+                }
+            }
+
+            return results;
+        }
+
+        function renderSupabaseDiagnostics(results) {
+            const box = document.getElementById('supabase-diagnostics-box');
+            const list = document.getElementById('supabase-diagnostics-list');
+            if (!box || !list) return;
+
+            box.classList.remove('hidden');
+            list.innerHTML = (results || []).map(r => `
+                <div class="flex items-start justify-between gap-2 p-2 rounded-xl border ${r.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}">
+                    <div class="min-w-0">
+                        <div class="font-mono font-bold">${escapeHtml(r.table)}</div>
+                        ${r.ok ? '' : `<div class="text-[10.5px] leading-snug mt-0.5 break-words">${escapeHtml(r.errorMsg)}</div>`}
+                    </div>
+                    <span class="shrink-0 font-bold text-[10.5px]">
+                        ${r.ok ? '<i class="fa-solid fa-circle-check text-emerald-600 mr-1"></i>OK' : '<i class="fa-solid fa-circle-xmark text-rose-600 mr-1"></i>Gagal'}
+                    </span>
+                </div>`).join('');
         }
 
         function validateSupabaseCredentials(rawUrl, rawKey) {
             const url = normalizeSupabaseUrl(rawUrl);
             const key = String(rawKey || '').trim();
 
-            if (!window.supabase || typeof window.supabase.createClient !== 'function') {
-                return 'Library Supabase JS gagal dimuat dari CDN. Periksa koneksi internet atau nonaktifkan pemblokir skrip.';
-            }
-            if (!url || !key) {
-                return 'Project URL dan Anon/Publishable Key wajib diisi keduanya.';
-            }
+            if (!url) return 'Project URL Supabase belum diisi.';
             if (/supabase\.com\/dashboard/i.test(url)) {
-                return 'URL yang dimasukkan adalah URL Dashboard Supabase, bukan Project URL API. Ambil URL berakhiran .supabase.co di Project Settings > Data API.';
+                return 'Gunakan Project URL dari menu Project Settings > API (https://xxxx.supabase.co), bukan URL dashboard.';
             }
-            if (!/^https:\/\/.+/i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(url)) {
-                return 'Project URL harus diawali https:// (contoh: https://xxxx.supabase.co).';
+            try {
+                const parsed = new URL(url);
+                if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+                    return 'Project URL harus diawali dengan https://';
+                }
+            } catch {
+                return 'Format Project URL tidak valid (contoh: https://xxxx.supabase.co).';
             }
+
+            if (!key) return 'Anon / Publishable Key Supabase belum diisi.';
             if (key.startsWith('sb_secret_')) {
-                return 'Terdeteksi Secret Key! Demi keamanan, gunakan Publishable Key / Anon Public Key.';
+                return 'Jangan gunakan secret key (sb_secret_...). Gunakan anon public atau publishable key.';
             }
-            const jwtParts = key.split('.');
-            if (jwtParts.length === 3) {
+            if (key.split('.').length === 3) {
                 try {
-                    const payload = JSON.parse(atob(jwtParts[1].replace(/-/g, '+').replace(/_/g, '/')));
+                    const b64 = key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                    const payload = JSON.parse(atob(b64));
                     if (payload && payload.role === 'service_role') {
-                        return 'Terdeteksi service_role key! Jangan pakai service_role di browser—gunakan anon public key.';
+                        return 'Jangan gunakan service_role key di frontend. Gunakan anon public key.';
                     }
                 } catch {
                     // Abaikan bila bukan JWT standar
@@ -3808,91 +4273,185 @@ NOTIFY pgrst, 'reload schema';
             });
         }
 
-        function formatSupabaseError(err, tableName = '') {
-            if (!err) return 'Kesalahan tidak diketahui.';
-            const code = String(err.code || err.status || '');
-            const msg = String(err.message || err.error_description || err.details || err);
-            const low = msg.toLowerCase();
-            const tblLabel = tableName ? ` "${tableName}"` : '';
-
-            if (code === 'PGRST205' || code === '42P01' || low.includes('does not exist') || low.includes('schema cache')) {
-                return `Tabel${tblLabel} belum tersedia di Supabase. Jalankan Skema SQL di menu SQL Editor Supabase terlebih dahulu.`;
-            }
-            if (code === '42501' || low.includes('row-level security') || low.includes('permission denied')) {
-                return `Akses ke tabel${tblLabel} ditolak oleh RLS / Permission. Jalankan ulang bagian GRANT & POLICY pada Skema SQL.`;
-            }
-            if (code === '23505') {
-                return `Terjadi duplikasi data unik (misal username sudah ada) pada tabel${tblLabel}.`;
-            }
-            if (code === '401' || code === 'PGRST301' || low.includes('invalid api key') || low.includes('jwt')) {
-                return 'Anon/Publishable Key tidak valid atau tidak cocok dengan Project URL Supabase.';
-            }
-            if (low.includes('failed to fetch') || low.includes('networkerror') || low.includes('load failed')) {
-                return 'Tidak dapat menghubungi server Supabase. Periksa Project URL, koneksi internet, CORS, atau pastikan project tidak sedang paused.';
-            }
-            return `[${code || 'Error'}] ${msg}`;
+        // Pastikan kolom payload sesuai persis dengan skema public.app_users
+        function sanitizeUserRow(u) {
+            return {
+                id: String(u.id || generateUUID()),
+                username: String(u.username || '').trim(),
+                name: String(u.name || '').trim(),
+                role: ['admin', 'guru', 'siswa'].includes(String(u.role || '').toLowerCase())
+                    ? String(u.role).toLowerCase()
+                    : 'siswa',
+                dept: String(u.dept || ''),
+                password: String(u.password || '')
+            };
         }
 
-        async function diagnoseSupabaseTables(client, testWrite = false) {
-            const results = [];
-            for (const tbl of SUPABASE_TABLES) {
+        function teardownSupabaseRealtime() {
+            if (realtimeSyncTimer) {
+                clearTimeout(realtimeSyncTimer);
+                realtimeSyncTimer = null;
+            }
+            if (supabaseRealtimeChannel && supabaseClient) {
                 try {
-                    const { error } = await client.from(tbl.name).select(tbl.pk).limit(1);
-                    if (error) {
-                        results.push({ table: tbl.name, ok: false, errorMsg: formatSupabaseError(error, tbl.name) });
+                    supabaseClient.removeChannel(supabaseRealtimeChannel);
+                } catch (err) {
+                    console.warn('Gagal menutup channel Realtime:', err);
+                }
+            }
+            supabaseRealtimeChannel = null;
+            isRealtimeSubscribed = false;
+            updateUsersSyncStatusUI();
+        }
+
+        function setupSupabaseRealtime() {
+            teardownSupabaseRealtime();
+            if (dbMode !== 'supabase' || !supabaseClient) return;
+
+            const scheduleRefresh = (scope) => {
+                if (realtimeSyncTimer) clearTimeout(realtimeSyncTimer);
+                realtimeSyncTimer = setTimeout(async () => {
+                    if (dbMode !== 'supabase') return;
+                    if (scope === 'users') {
+                        await DataStore.syncUsers();
                     } else {
-                        results.push({ table: tbl.name, ok: true, errorMsg: 'Baca OK' });
+                        await DataStore.syncAll();
                     }
-                } catch (err) {
-                    results.push({ table: tbl.name, ok: false, errorMsg: formatSupabaseError(err, tbl.name) });
+                    refreshAllDashboardData();
+                }, 400);
+            };
+
+            try {
+                supabaseRealtimeChannel = supabaseClient
+                    .channel('pkl-smkn9-live-sync')
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'app_users' }, () => scheduleRefresh('users'))
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, () => scheduleRefresh('all'))
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'attendances' }, () => scheduleRefresh('all'))
+                    .on('postgres_changes', { event: '*', schema: 'public', table: 'journals' }, () => scheduleRefresh('all'))
+                    .subscribe((status) => {
+                        isRealtimeSubscribed = (status === 'SUBSCRIBED');
+                        updateUsersSyncStatusUI();
+                    });
+            } catch (err) {
+                console.warn('Supabase Realtime tidak aktif, gunakan tombol Sinkronkan:', err);
+                isRealtimeSubscribed = false;
+                updateUsersSyncStatusUI();
+            }
+        }
+
+        function getUnsyncedLocalUsers() {
+            if (dbMode !== 'supabase' || !isUsersTableSynced) return [];
+            const localUsers = LocalDB.read(STORAGE_KEYS.USERS, []);
+            if (!Array.isArray(localUsers) || localUsers.length === 0) return [];
+            const cloudUsernames = new Set(cache.users.map(u => String(u.username || '').toLowerCase()));
+            return localUsers.filter(u => u && u.username && !cloudUsernames.has(String(u.username).toLowerCase()));
+        }
+
+        function reconcileCurrentUserWithCache() {
+            if (!currentUser || cache.users.length === 0) return;
+            const matched = cache.users.find(u => u.id === currentUser.id)
+                || cache.users.find(u => String(u.username || '').toLowerCase() === String(currentUser.username || '').toLowerCase());
+            if (!matched) return;
+
+            const changed = matched.id !== currentUser.id
+                || matched.name !== currentUser.name
+                || matched.role !== currentUser.role
+                || (matched.dept || '') !== (currentUser.dept || '');
+            if (!changed) return;
+
+            currentUser = {
+                ...currentUser,
+                id: matched.id,
+                username: matched.username,
+                name: matched.name,
+                role: matched.role,
+                dept: matched.dept || ''
+            };
+            LocalDB.write(STORAGE_KEYS.SESSION, currentUser);
+            const nameEl = document.getElementById('nav-user-name');
+            const roleEl = document.getElementById('nav-user-role');
+            if (nameEl) nameEl.textContent = currentUser.name;
+            if (roleEl) roleEl.textContent = currentUser.role;
+        }
+
+        function updateUsersSyncStatusUI() {
+            const modeBadge = document.getElementById('users-sync-mode-badge');
+            const rtBadge = document.getElementById('users-sync-realtime-badge');
+            const timeEl = document.getElementById('users-sync-time');
+            const banner = document.getElementById('unsynced-local-users-banner');
+            const bannerTxt = document.getElementById('unsynced-local-users-text');
+
+            if (modeBadge) {
+                if (dbMode === 'supabase' && isUsersTableSynced) {
+                    modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0';
+                    modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span><span>Cloud Supabase (${cache.users.length} akun)</span>`;
+                } else if (dbMode === 'supabase' && !isUsersTableSynced) {
+                    modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300 shrink-0';
+                    modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-600"></span><span>Sinkronisasi Gagal</span>`;
+                } else {
+                    modeBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300 shrink-0';
+                    modeBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span><span>Penyimpanan Lokal (${cache.users.length} akun)</span>`;
                 }
             }
 
-            if (testWrite && results.find(r => r.table === 'app_settings' && r.ok)) {
-                try {
-                    const probeKey = '_connection_check';
-                    const { error: upErr } = await client.from('app_settings').upsert({
-                        key: probeKey,
-                        value: { ok: true, checked_at: new Date().toISOString() },
-                        updated_at: new Date().toISOString()
-                    }, { onConflict: 'key' });
-                    if (upErr) throw upErr;
-                    const { error: delErr } = await client.from('app_settings').delete().eq('key', probeKey);
-                    if (delErr) throw delErr;
-                    results.push({ table: 'izin_tulis (RLS)', ok: true, errorMsg: 'Insert / Update / Delete OK' });
-                } catch (err) {
-                    results.push({ table: 'izin_tulis (RLS)', ok: false, errorMsg: formatSupabaseError(err, 'app_settings') });
+            if (rtBadge) {
+                rtBadge.classList.toggle('hidden', !(dbMode === 'supabase' && isRealtimeSubscribed));
+            }
+
+            if (timeEl) {
+                if (dbMode === 'supabase' && supabaseTableErrors.app_users) {
+                    timeEl.textContent = supabaseTableErrors.app_users;
+                    timeEl.className = 'text-[11px] text-rose-700 font-semibold break-words';
+                } else if (lastUsersSyncTime) {
+                    timeEl.textContent = `Terakhir sinkron: ${lastUsersSyncTime} WIB`;
+                    timeEl.className = 'text-[11px] text-slate-600 font-medium truncate';
+                } else {
+                    timeEl.textContent = 'Belum disinkronkan';
+                    timeEl.className = 'text-[11px] text-slate-500 font-medium truncate';
                 }
             }
-            return results;
+
+            if (banner && bannerTxt) {
+                const unsynced = getUnsyncedLocalUsers();
+                if (unsynced.length > 0) {
+                    const sample = unsynced.slice(0, 3).map(u => `${u.name} (${u.username})`).join(', ');
+                    const more = unsynced.length > 3 ? ` dan ${unsynced.length - 3} lainnya` : '';
+                    bannerTxt.textContent = `Ada ${unsynced.length} akun di LocalStorage browser ini (${sample}${more}) yang belum tersimpan di tabel public.app_users Supabase.`;
+                    banner.classList.remove('hidden');
+                } else {
+                    banner.classList.add('hidden');
+                }
+            }
         }
 
-        function renderSupabaseDiagnostics(results) {
-            const box = document.getElementById('supabase-diagnostics-box');
-            const list = document.getElementById('supabase-diagnostics-list');
-            if (!box || !list) return;
-            box.classList.remove('hidden');
-            list.innerHTML = results.map(r => `
-                <div class="flex items-start justify-between gap-2 p-2 rounded-xl border ${r.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-900' : 'bg-rose-50 border-rose-200 text-rose-900'}">
-                    <div class="flex items-center gap-1.5 font-mono font-bold shrink-0">
-                        <i class="fa-solid ${r.ok ? 'fa-circle-check text-emerald-600' : 'fa-circle-xmark text-rose-600'}"></i>
-                        <span>${escapeHtml(r.table)}</span>
-                    </div>
-                    <span class="text-right break-words">${escapeHtml(r.errorMsg)}</span>
-                </div>
-            `).join('');
-        }
-
-        function updateLoginDbErrorBanner() {
-            const box = document.getElementById('login-db-error-box');
-            const txt = document.getElementById('login-db-error-text');
-            if (!box || !txt) return;
-            const cfg = getEffectiveSupabaseConfig();
-            if (dbMode !== 'supabase' && (cfg.url || cfg.key) && lastSupabaseError) {
-                txt.textContent = `${lastSupabaseError} (Saat ini memakai LocalStorage sementara.)`;
-                box.classList.remove('hidden');
-            } else {
-                box.classList.add('hidden');
+        async function syncUsersNow(showNotif = false) {
+            const btn = document.getElementById('btn-sync-users');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Menyinkronkan...</span>`;
+            }
+            try {
+                const ok = await DataStore.syncUsers();
+                renderUserTable();
+                updateOverviewStats();
+                renderSupervisorWelcomeInfo();
+                if (showNotif) {
+                    if (ok) {
+                        showToast(
+                            dbMode === 'supabase'
+                                ? `Akun tersinkron dari Supabase (${cache.users.length} akun).`
+                                : `Data akun lokal diperbarui (${cache.users.length} akun).`,
+                            'success'
+                        );
+                    } else {
+                        showToast(supabaseTableErrors.app_users || 'Gagal menyinkronkan akun dari Supabase.', 'error');
+                    }
+                }
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = `<i class="fa-solid fa-rotate-right"></i><span>Sinkronkan Akun</span>`;
+                }
             }
         }
 
@@ -3931,6 +4490,7 @@ NOTIFY pgrst, 'reload schema';
             }
             if (btnPush) btnPush.disabled = !(dbMode === 'supabase' && supabaseClient);
             if (btnDisconnect) btnDisconnect.classList.toggle('hidden', cfg.source !== 'ui');
+            updateUsersSyncStatusUI();
         }
 
         async function connectAndSaveSupabase(event) {
@@ -3957,31 +4517,39 @@ NOTIFY pgrst, 'reload schema';
                 const results = await diagnoseSupabaseTables(testClient, true);
                 renderSupabaseDiagnostics(results);
 
-                const failed = results.filter(r => !r.ok);
-                if (failed.length > 0) {
-                    lastSupabaseError = failed[0].errorMsg;
+                const coreFailed = results.filter(r => (CORE_SUPABASE_TABLES.includes(r.table) || r.table === 'izin_tulis (RLS)') && !r.ok);
+                const optFailed = results.filter(r => !CORE_SUPABASE_TABLES.includes(r.table) && r.table !== 'izin_tulis (RLS)' && !r.ok);
+                if (coreFailed.length > 0) {
+                    lastSupabaseError = coreFailed[0].errorMsg;
                     updateConnectionBadge();
                     populateSupabaseSettingsForm();
-                    showToast(`Koneksi belum lengkap: ${failed[0].errorMsg}`, 'error');
+                    showToast(`Koneksi belum lengkap: ${coreFailed[0].errorMsg}`, 'error');
                     return;
                 }
 
                 LocalDB.write(STORAGE_KEYS.SUPABASE_CONFIG, { url: cleanUrl, key: cleanKey });
                 supabaseClient = testClient;
                 dbMode = 'supabase';
-                lastSupabaseError = '';
+                lastSupabaseError = optFailed.length > 0 ? optFailed[0].errorMsg : '';
 
                 await DataStore.syncAll();
                 await DataStore.ensureDefaultAdminExists();
+                reconcileCurrentUserWithCache();
+                setupSupabaseRealtime();
 
                 updateConnectionBadge();
                 populateSupabaseSettingsForm();
                 refreshAllDashboardData();
 
                 const warnBox = document.getElementById('admin-deploy-warning');
-                if (warnBox) warnBox.classList.add('hidden');
+                if (warnBox && !lastSupabaseError) warnBox.classList.add('hidden');
 
-                showToast('Berhasil terhubung ke database Cloud Supabase!', 'success');
+                const unsynced = getUnsyncedLocalUsers();
+                if (unsynced.length > 0) {
+                    showToast(`Terhubung ke Supabase! Ada ${unsynced.length} akun lokal belum diunggah — klik "Unggah Data Lokal".`, 'warning');
+                } else {
+                    showToast('Berhasil terhubung ke database Cloud Supabase!', 'success');
+                }
             } catch (err) {
                 console.error('connectAndSaveSupabase error:', err);
                 lastSupabaseError = formatSupabaseError(err);
@@ -4034,6 +4602,7 @@ NOTIFY pgrst, 'reload schema';
 
         async function disconnectSupabase() {
             if (!await showCustomConfirm('Putuskan Konfigurasi Supabase?', 'Konfigurasi Supabase yang disimpan di browser ini akan dihapus dan aplikasi kembali ke mode LocalStorage (atau APP_CONFIG jika terisi).')) return;
+            teardownSupabaseRealtime();
             localStorage.removeItem(STORAGE_KEYS.SUPABASE_CONFIG);
             await DataStore.init();
             applySchoolBranding();
@@ -4067,14 +4636,20 @@ NOTIFY pgrst, 'reload schema';
             if (!ok) return;
 
             const btn = document.getElementById('btn-supabase-push-local');
-            btn.disabled = true;
-            btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Mengunggah...</span>`;
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>Mengunggah...</span>`;
+            }
 
             try {
+                // Ambil data cloud terbaru dulu agar pemetaan username -> id akurat
+                await DataStore.syncAll();
+
                 // Selaraskan ID bila username sama dengan akun yang sudah ada di cloud agar tidak bentrok UNIQUE username
-                const cloudIdByUsername = Object.fromEntries(cache.users.map(u => [String(u.username).toLowerCase(), u.id]));
+                const cloudIdByUsername = Object.fromEntries(cache.users.map(u => [String(u.username || '').toLowerCase(), u.id]));
                 const idRemap = {};
-                const preparedUsers = localUsers.map(u => {
+                const preparedUsers = localUsers.map(raw => {
+                    const u = sanitizeUserRow(raw);
                     const cloudId = cloudIdByUsername[String(u.username).toLowerCase()];
                     if (cloudId && cloudId !== u.id) {
                         idRemap[u.id] = cloudId;
@@ -4103,14 +4678,17 @@ NOTIFY pgrst, 'reload schema';
                 if (localSet) await DataStore.saveSettings(localSet);
 
                 await DataStore.syncAll();
+                reconcileCurrentUserWithCache();
                 refreshAllDashboardData();
-                showToast('Data lokal berhasil diunggah dan disinkronkan ke Supabase!', 'success');
+                showToast(`Sinkronisasi berhasil! ${preparedUsers.length} akun lokal digabungkan ke Supabase.`, 'success');
             } catch (err) {
                 console.error('pushLocalDataToSupabase error:', err);
                 showToast(err && err.message ? err.message : formatSupabaseError(err), 'error');
             } finally {
-                btn.disabled = !(dbMode === 'supabase' && supabaseClient);
-                btn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i><span>Unggah Data Lokal</span>`;
+                if (btn) {
+                    btn.disabled = !(dbMode === 'supabase' && supabaseClient);
+                    btn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i><span>Unggah Data Lokal</span>`;
+                }
             }
         }
 
@@ -4291,6 +4869,7 @@ NOTIFY pgrst, 'reload schema';
                 renderRekapTables();
             } else if (currentActiveTab === 'tab-users') {
                 renderUserTable();
+                if (dbMode === 'supabase') syncUsersNow(false);
             } else if (currentActiveTab === 'tab-monitoring') {
                 refreshLiveAndLogs(false);
             } else if (currentActiveTab === 'tab-backup') {
@@ -4334,6 +4913,7 @@ NOTIFY pgrst, 'reload schema';
                 renderUserTable();
                 renderLiveUsersPanel();
                 renderLoginLogsPanel();
+                updateUsersSyncStatusUI();
             }
         }
 
@@ -4471,7 +5051,16 @@ NOTIFY pgrst, 'reload schema';
                 resolveCustomConfirm(false);
                 return;
             }
-            ['modal-change-password', 'modal-edit-jurnal', 'modal-user', 'modal-photo-preview', 'modal-presensi-success', 'modal-wajib-jurnal'].forEach(closeModal);
+            ['modal-change-password', 'modal-edit-jurnal', 'modal-user', 'modal-photo-preview', 'modal-presensi-success', 'modal-wajib-jurnal'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && !el.classList.contains('hidden')) closeModal(id);
+            });
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && currentUser && dbMode === 'supabase' && currentActiveTab === 'tab-users') {
+                syncUsersNow(false);
+            }
         });
 
         async function initApp() {
