@@ -4016,8 +4016,9 @@ NOTIFY pgrst, 'reload schema';`;
             const radius = parseInt(document.getElementById('setting-radius').value, 10);
             const strictGeofence = document.getElementById('setting-strict-geofence').checked;
 
-            if (!schoolName || isNaN(lat) || isNaN(lng) || isNaN(radius) || radius < 10) {
-                showToast('Pastikan seluruh pengaturan sekolah, koordinat, dan radius valid (min. 10m).', 'error');
+            const MAX_RADIUS_METERS = 500000;
+            if (!schoolName || isNaN(lat) || isNaN(lng) || isNaN(radius) || radius < 10 || radius > MAX_RADIUS_METERS) {
+                showToast('Pastikan seluruh pengaturan sekolah, koordinat, dan radius valid (10 m – 500.000 m).', 'error');
                 return;
             }
 
